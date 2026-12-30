@@ -16,6 +16,10 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import {
+  OfferRevocationWarning,
+  revocationAddress,
+} from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -34,6 +38,7 @@ import { usePromptTurn } from '@/contexts/PromptTurnContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
+import { useAddressPrefix } from '@/hooks/useAddressHandles';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
 import { requestAttention } from '@/lib/attention';
@@ -54,6 +59,7 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
+import { hasUnknownTerms } from '@/walletconnect/commands/offers';
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
@@ -745,9 +751,16 @@ function EditableFee({
 
 function SignCoinSpendsDialog({
   params,
+  onReadyChange,
 }: CommandDialogProps<'chip0002_signCoinSpends'>) {
   const [summary, setSummary] = useState<TransactionSummary | null>(null);
   const { addError } = useErrors();
+
+  const isLoaded = summary !== null;
+
+  useEffect(() => {
+    onReadyChange?.(isLoaded);
+  }, [isLoaded, onReadyChange]);
 
   useEffect(() => {
     const coinSpends =
@@ -999,9 +1012,8 @@ function CreatePartialOfferDialog({
   // terms which are shown are the ones that are signed.
   const requestedAssetId = requestAsset?.assetId;
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
-  const [revocationAddress, setRevocationAddress] = useState<string | null>(
-    null,
-  );
+  const prefix = useAddressPrefix();
+  const [knownAddress, setKnownAddress] = useState<string | null>(null);
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1013,7 +1025,7 @@ function CreatePartialOfferDialog({
       .then(({ token }) => {
         const address = token?.revocation_address ?? null;
 
-        setRevocationAddress(address);
+        setKnownAddress(address);
 
         if (address) {
           onParamsChange?.({
@@ -1059,19 +1071,11 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </div>
-      {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
-        <div className='text-sm text-yellow-600 dark:text-yellow-400'>
-          <Trans>
-            The requested asset is revocable, so its issuer can take it back at
-            any time.
-          </Trans>
-          {revocationAddress && (
-            <div className='mt-1 break-all font-mono text-xs'>
-              {revocationAddress}
-            </div>
-          )}
-        </div>
-      )}
+      <OfferRevocationWarning
+        address={knownAddress}
+        hiddenPuzzleHash={givenHiddenPuzzleHash}
+        prefix={prefix}
+      />
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1141,28 +1145,79 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   );
 }
 
-function CreateOfferDialog({ params }: CommandDialogProps<'chia_createOffer'>) {
+function CreateOfferDialog({
+  params,
+  onParamsChange,
+  onReadyChange,
+}: CommandDialogProps<'chia_createOffer'>) {
   const walletState = useWalletState();
-  // Check if any requested assets are revocable
-  const hasRevocableAssets = params.requestAssets?.some(
-    (asset) => asset.hiddenPuzzleHash,
-  );
+  const prefix = useAddressPrefix();
+  const { addError } = useErrors();
+  const { requestAssets } = params;
+  // The requested assets once the wallet has looked up the ones it has to.
+  const [knownAssets, setKnownAssets] = useState(requestAssets);
+  const revocableAssets =
+    knownAssets?.filter((asset) => asset.hiddenPuzzleHash) ?? [];
+
+  // As for partial offers, what the wallet knows about the requested CATs is
+  // made part of the request, so that the terms which are shown are signed.
+  useEffect(() => {
+    if (!requestAssets?.some(hasUnknownTerms)) return;
+
+    onReadyChange?.(false);
+
+    Promise.all(
+      requestAssets.map(async (asset) => {
+        if (!hasUnknownTerms(asset)) return asset;
+
+        const { token } = await commands.getToken({ asset_id: asset.assetId });
+        const address = token?.revocation_address;
+
+        return address
+          ? { ...asset, hiddenPuzzleHash: puzzleHash(address) }
+          : asset;
+      }),
+    )
+      .then((assets) => {
+        if (assets.some((asset, i) => asset !== requestAssets[i])) {
+          onParamsChange?.({ requestAssets: assets });
+        }
+
+        setKnownAssets(assets);
+
+        onReadyChange?.(true);
+      })
+      .catch(addError);
+  }, [requestAssets, onParamsChange, onReadyChange, addError]);
 
   return (
     <div className='space-y-4 p-4'>
-      {hasRevocableAssets && (
+      {revocableAssets.length > 0 && (
         <div className='rounded-lg bg-amber-50 dark:bg-amber-950 p-4 border border-amber-200 dark:border-amber-800'>
           <div className='flex items-start gap-3'>
             <AlertTriangleIcon className='h-5 w-5 text-amber-500 mt-0.5' />
             <div>
               <h4 className='font-medium text-amber-800 dark:text-amber-200'>
-                Warning: Revocable Assets
+                <Trans>Warning: Revocable Assets</Trans>
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                One or more assets being requested are revocable. These assets
-                can be revoked by their issuer at any time. Please verify the
-                validity of these assets before proceeding.
+                <Trans>
+                  These assets can be taken back at any time, even after you
+                  receive them. Usually only the issuer can do that, but check
+                  that you trust whoever has the address for each one.
+                </Trans>
               </p>
+              {revocableAssets.map((asset) => (
+                <div
+                  key={asset.assetId}
+                  className='mt-2 break-all font-mono text-xs text-amber-700 dark:text-amber-300'
+                >
+                  <div>{asset.assetId}</div>
+                  <div>
+                    {revocationAddress(asset.hiddenPuzzleHash ?? '', prefix)}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

@@ -3186,6 +3186,10 @@ results: AddressHandlesRecord[] }
  */
 export type MakeOffer = { 
 /**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
+/**
  * Assets requested in the offer
  */
 requested_assets: OfferAmount[]; 
@@ -3255,6 +3259,10 @@ pre_split_transaction_id: string | null }
  * Create a new partial offer
  */
 export type MakePartialOffer = { 
+/**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
 /**
  * The asset and amount to lock in the offer
  */
@@ -3687,6 +3695,27 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
  */
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
+/**
+ * A coin that its sender can take back until it's claimed
+ */
+export type OutputClawback = { 
+/**
+ * Who can take it back
+ */
+sender_address: string; 
+/**
+ * Who it's meant for
+ */
+receiver_address: string }
+/**
+ * What a coin is for that a transaction creates, if it isn't simply sent to somebody
+ */
+export type OutputPurpose = 
+/**
+ * It's offered in a trade, or goes through a coin that others can spend differently. Whoever
+ * completes that decides where it goes, even if the transaction already has an address for it
+ */
+"trade"
 /**
  * One fill of a partial offer
  */
@@ -4542,7 +4571,7 @@ spend_bundle: SpendBundleJson }
  * Response for transaction submission
  */
 export type SubmitTransactionResponse = Record<string, never>
-export type SyncEvent = { type: "start"; ip: string } | { type: "stop" } | { type: "subscribed" } | { type: "derivation" } | { type: "coin_state" } | { type: "transaction_failed"; transaction_id: string; error: string | null } | { type: "puzzle_batch_synced" } | { type: "cat_info" } | { type: "did_info" } | { type: "nft_data" }
+export type SyncEvent = { type: "start"; ip: string } | { type: "stop" } | { type: "subscribed" } | { type: "derivation" } | { type: "coin_state" } | { type: "transaction_failed"; transaction_id: string; error: string | null } | { type: "puzzle_batch_synced" } | { type: "cat_info" } | { type: "revocable_token_ignored"; asset_id: string; was_held: boolean } | { type: "did_info" } | { type: "nft_data" }
 export type SystemBridgeCapability = "runtime_manager.list_runtimes" | "runtime_manager.focus_taskbar_runtime" | "runtime_manager.hide_runtime" | "runtime_manager.kill_runtime" | "runtime_manager.get_active_taskbar_runtime" | "runtime_manager.listen_runtimes_changed" | "runtime_manager.listen_active_runtime_changed" | "runtime_manager.hide_self" | "runtime_manager.close_self" | "capability_definitions.read" | "app_permissions.read" | "app_permissions.apply" | "app_install.preview" | "app_install.apply" | "app_update.read" | "app_update.apply" | "app_registry.listen_listed_apps_changed" | "file_system.select_file" | "bridge_approval.list" | "bridge_approval.resolve" | "bridge_approval.listen_changed" | "donation.get_details" | "sandbox.get_state" | "sandbox.rerun_tests" | "sandbox.listen_state_changed" | "wallet.list_wallets"
 export type SystemKillRuntimeResult = { ok: boolean; appId: string }
 export type SystemSageAppView = { common: SageAppCommonView; systemGrantedPermissions: SageGrantedSystemPermissionsView }
@@ -4592,7 +4621,21 @@ transaction_id: string }
 export type TokenRecord = { asset_id: string | null; name: string | null; ticker: string | null; precision: number; description: string | null; icon_url: string | null; visible: boolean; balance: Amount; selectable_balance: Amount; revocation_address: string | null }
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
 export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[] }
-export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
+export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address
+ */
+purpose?: OutputPurpose | null; 
+/**
+ * Who can still take the coin back, if it's somebody other than this wallet. In that case, the
+ * address is the coin's own, since nobody has received it yet
+ */
+clawback?: OutputClawback | null; 
+/**
+ * Whether it's a profile that others are able to recover, which would give them everything it
+ * holds as well
+ */
+is_recoverable?: boolean }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response
@@ -4625,6 +4668,12 @@ declared_fee?: Amount;
  * only known for a complete transaction, so it's missing for one side of an offer.
  */
 cost?: number | null; inputs: TransactionInput[]; 
+/**
+ * The spends that seem to pay this wallet in a transaction that was made elsewhere, although
+ * the wallet's signature doesn't insist on it. These payments could be left out afterwards, so
+ * they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
+ */
+unguaranteed_payments?: TransactionInput[]; 
 /**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
@@ -4933,7 +4982,12 @@ royalty: string;
 /**
  * `amount` plus `royalty`: what the offer spends of this asset, in mojos.
  */
-total: string }
+total: string; 
+/**
+ * Who can take a requested CAT back at any time, if it's revocable. This comes from the
+ * wallet, since apps can't choose it.
+ */
+revocationAddress: string | null }
 export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
 export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
 /**
@@ -5016,14 +5070,34 @@ export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: 
 /**
  * Whether it isn't XCH but its name or ticker reads as if it were.
  */
-impersonatesXch: boolean }
+impersonatesXch: boolean; 
+/**
+ * Whether it's a CAT that its issuer can take back.
+ */
+isRevocable: boolean }
 export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
+/**
+ * A coin that its sender can take back until it's claimed.
+ */
+export type WalletSignCoinSpendsApprovalClawback = { senderAddress: string; receiverAddress: string }
 export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
 export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; 
 /**
  * Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
  */
-receiving: boolean; burning: boolean }
+receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address.
+ */
+purpose: OutputPurpose | null; 
+/**
+ * Who can still take the coin back, if it's somebody other than this wallet.
+ */
+clawback: WalletSignCoinSpendsApprovalClawback | null; 
+/**
+ * Whether it's a profile that others are able to recover.
+ */
+isRecoverable: boolean }
 export type WalletSignCoinSpendsApprovalSummary = { 
 /**
  * The fee the transaction actually pays, including any that isn't declared.
@@ -5032,7 +5106,11 @@ fee: WalletSignCoinSpendsAmount;
 /**
  * The sum of the transaction's `RESERVE_FEE` conditions.
  */
-declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[] }
+declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * The spends that seem to pay this wallet, although its signature doesn't insist on it.
+ */
+unguaranteedPayments: WalletSignCoinSpendsApprovalInput[] }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

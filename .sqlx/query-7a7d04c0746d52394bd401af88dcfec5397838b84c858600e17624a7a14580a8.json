@@ -6,22 +6,46 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "files",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "uri",
         "ordinal": 1,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "file_uris",
+            "name": "uri"
+          }
+        }
       },
       {
         "name": "last_checked_timestamp",
         "ordinal": 2,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "file_uris",
+            "name": "last_checked_timestamp"
+          }
+        }
       },
       {
         "name": "failed_attempts",
         "ordinal": 3,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "file_uris",
+            "name": "failed_attempts"
+          }
+        }
       }
     ],
     "parameters": {

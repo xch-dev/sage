@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use sage_api::{
-    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, SignCoinSpends, SignCoinSpendsResponse,
-    TransactionInput, TransactionOutput, TransactionSummary, ViewCoinSpends,
+    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputClawback, OutputPurpose,
+    SignCoinSpends, SignCoinSpendsResponse, TransactionInput, TransactionOutput,
+    TransactionSummary, ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -137,6 +138,8 @@ pub struct WalletSignCoinSpendsApprovalAsset {
     pub kind: WalletSignCoinSpendsApprovalAssetKind,
     /// Whether it isn't XCH but its name or ticker reads as if it were.
     pub impersonates_xch: bool,
+    /// Whether it's a CAT that its issuer can take back.
+    pub is_revocable: bool,
 }
 
 impl From<Asset> for WalletSignCoinSpendsApprovalAsset {
@@ -150,6 +153,24 @@ impl From<Asset> for WalletSignCoinSpendsApprovalAsset {
             ticker: asset.ticker,
             precision: asset.precision,
             kind: asset.kind.into(),
+            is_revocable: asset.revocation_address.is_some(),
+        }
+    }
+}
+
+/// A coin that its sender can take back until it's claimed.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletSignCoinSpendsApprovalClawback {
+    pub sender_address: String,
+    pub receiver_address: String,
+}
+
+impl From<OutputClawback> for WalletSignCoinSpendsApprovalClawback {
+    fn from(clawback: OutputClawback) -> Self {
+        Self {
+            sender_address: clawback.sender_address,
+            receiver_address: clawback.receiver_address,
         }
     }
 }
@@ -163,6 +184,12 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     /// Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
     pub receiving: bool,
     pub burning: bool,
+    /// What the coin is for, if it isn't simply sent to the address.
+    pub purpose: Option<OutputPurpose>,
+    /// Who can still take the coin back, if it's somebody other than this wallet.
+    pub clawback: Option<WalletSignCoinSpendsApprovalClawback>,
+    /// Whether it's a profile that others are able to recover.
+    pub is_recoverable: bool,
 }
 
 impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
@@ -173,6 +200,9 @@ impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
             address: output.address,
             receiving: output.receiving,
             burning: output.burning,
+            purpose: output.purpose,
+            clawback: output.clawback.map(Into::into),
+            is_recoverable: output.is_recoverable,
         }
     }
 }
@@ -207,6 +237,8 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     /// The sum of the transaction's `RESERVE_FEE` conditions.
     pub declared_fee: WalletSignCoinSpendsAmount,
     pub inputs: Vec<WalletSignCoinSpendsApprovalInput>,
+    /// The spends that seem to pay this wallet, although its signature doesn't insist on it.
+    pub unguaranteed_payments: Vec<WalletSignCoinSpendsApprovalInput>,
 }
 
 impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
@@ -215,6 +247,11 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
             fee: summary.fee.into(),
             declared_fee: summary.declared_fee.into(),
             inputs: summary.inputs.into_iter().map(Into::into).collect(),
+            unguaranteed_payments: summary
+                .unguaranteed_payments
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }

@@ -2,13 +2,20 @@
 
 import { TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import { cleanup, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  AdvancedTransactionSummary,
   calculateTransaction,
   groupSentAssets,
 } from './AdvancedTransactionSummary';
 
-vi.mock('@/state', () => ({ useWalletState: vi.fn() }));
+vi.mock('@/state', () => ({
+  useWalletState: () => ({ sync: { unit: { ticker: 'XCH', precision: 12 } } }),
+}));
+vi.mock('./AddressLabels', () => ({ AddressLabels: () => null }));
 
 const xch = { ticker: 'XCH', precision: 12 } as Unit;
 const asset = { asset_id: null, kind: 'token' };
@@ -23,6 +30,42 @@ function input(coin_id: string, amount: number, outputs: unknown[]) {
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en-US', messages: {} });
+});
+
+const notGuaranteed =
+  "This payment isn't guaranteed. You might not receive it, even after you sign.";
+
+describe('AdvancedTransactionSummary', () => {
+  it('only warns about payments that are not guaranteed', () => {
+    const summary = {
+      fee: 5e11,
+      declared_fee: 0,
+      handles: [],
+      inputs: [input('own', 1e12, [output('change', 5e11)])],
+    } as unknown as TransactionSummary;
+    const show = (summary: TransactionSummary) =>
+      render(createElement(AdvancedTransactionSummary, { summary }), {
+        wrapper: ({ children }) =>
+          createElement(I18nProvider, { i18n }, children),
+      });
+
+    show(summary);
+    expect(screen.getAllByText('You')).toHaveLength(1);
+    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
+    expect(screen.queryByText(notGuaranteed)).toBeNull();
+    cleanup();
+
+    // Getting as much as the fee doesn't make up for it.
+    const unguaranteed_payments = [input('gift', 5e11, [output('paid', 5e11)])];
+    show({
+      ...summary,
+      unguaranteed_payments,
+    } as unknown as TransactionSummary);
+    expect(screen.getAllByText('You')).toHaveLength(2);
+    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
+    expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
+    cleanup();
+  });
 });
 
 describe('calculateTransaction', () => {
@@ -41,6 +84,140 @@ describe('calculateTransaction', () => {
 
     expect(spent.map((coin) => coin.coinId)).toEqual(['base']);
     expect(created).toHaveLength(1);
+  });
+
+  it.each([null, 'xch1issuer'])(
+    'reports whether a token is revocable by %s',
+    (revocation_address) => {
+      const summary = {
+        fee: 0,
+        handles: [],
+        inputs: [
+          {
+            ...input('token', 1000, [output('received', 1000)]),
+            asset: { asset_id: 'aa', kind: 'token', revocation_address },
+          },
+        ],
+      } as unknown as TransactionSummary;
+
+      const { spent, created } = calculateTransaction(xch, summary);
+
+      expect([...spent, ...created].map((coin) => coin.isRevocable)).toEqual(
+        Array(2).fill(revocation_address !== null),
+      );
+    },
+  );
+
+  it.each(['nft', 'did', 'option'])(
+    'reports XCH that an %s sends elsewhere',
+    (kind) => {
+      const summary = {
+        fee: 0,
+        handles: [],
+        inputs: [
+          {
+            ...input('singleton', 1, [
+              output('singleton-child', 1),
+              output('sent', 5000),
+              output('nothing', 0),
+            ]),
+            asset: { asset_id: 'launcher', kind, name: 'Singleton' },
+          },
+        ],
+      } as unknown as TransactionSummary;
+
+      const { created } = calculateTransaction(xch, summary);
+
+      expect(created).toHaveLength(2);
+      expect(created[1].assetKey).toBe('xch');
+      expect(created[1].fungible?.mojos.toNumber()).toBe(5000);
+    },
+  );
+
+  it.each(['nft', 'did', 'option'])(
+    'reports XCH that is sent inside an %s',
+    (kind) => {
+      const singleton = { asset_id: 'launcher', kind, name: 'Singleton' };
+      const move = (from: number, to: number) => {
+        const moved = { ...input('singleton', from, [output('child', to)]) };
+        const { spent, created } = calculateTransaction(xch, {
+          fee: 0,
+          handles: [],
+          inputs: [{ ...moved, asset: singleton }],
+        } as unknown as TransactionSummary);
+        return [spent, created].map((coins) => coins.map((coin) => coin.label));
+      };
+
+      expect(move(1, 1)).toEqual([['Singleton'], ['Singleton']]);
+      expect(move(1, 500_000_000_001)).toEqual([
+        ['Singleton'],
+        ['Singleton', '0.5 XCH'],
+      ]);
+      expect(move(500_000_000_001, 1)).toEqual([
+        ['Singleton', '0.5 XCH'],
+        ['Singleton'],
+      ]);
+    },
+  );
+
+  it.each([
+    ['nothing else', []],
+    ['a payment that is certain', [input('swap', 9000, [output('paid', 9)])]],
+  ])(
+    'warns about payments that are not guaranteed next to %s',
+    (_, certain) => {
+      const nft = { asset_id: 'launcher', kind: 'nft', name: 'Art' };
+      const token = { asset_id: 'aa', kind: 'token', ticker: 'TST' };
+      const summary = {
+        fee: 5,
+        declared_fee: 0,
+        handles: [],
+        inputs: certain,
+      } as unknown as TransactionSummary;
+      const { spent, created } = calculateTransaction(xch, {
+        ...summary,
+        unguaranteed_payments: [
+          input('gift', 2e12, [output('xch', 1e12)]),
+          { ...input('cat', 5000, [output('token', 5000)]), asset: token },
+          { ...input('art', 1, [output('nft', 1)]), asset: nft },
+        ],
+      } as unknown as TransactionSummary);
+      const expected = calculateTransaction(xch, summary);
+
+      // Nothing else changes, and what others spend for the payments isn't listed.
+      expect(spent).toEqual(expected.spent);
+      expect(created.slice(0, expected.created.length)).toEqual(
+        expected.created,
+      );
+      expect(expected.created.flatMap((coin) => coin.warnings)).toEqual([]);
+
+      const payments = created.slice(expected.created.length);
+      expect(payments.map(({ label, address }) => [label, address])).toEqual([
+        ['1 XCH', 'You'],
+        ['5 TST', 'You'],
+        ['Art', 'You'],
+      ]);
+      for (const payment of payments) {
+        expect(payment.warnings).toEqual([notGuaranteed]);
+      }
+      expect(groupSentAssets(created)).toEqual([]);
+    },
+  );
+
+  it('keeps the other warnings of a payment that is not guaranteed', () => {
+    const clawback = { sender_address: 'xch1a', receiver_address: 'xch1me' };
+    const payment = { ...output('claim', 1000), receiving: false, clawback };
+    const { created } = calculateTransaction(xch, {
+      fee: 0,
+      handles: [],
+      inputs: [],
+      unguaranteed_payments: [input('other', 1000, [payment])],
+    } as unknown as TransactionSummary);
+
+    expect(created[0].address).toBe('xch1me');
+    expect(created[0].warnings).toHaveLength(2);
+    // It isn't something that the wallet sends.
+    expect(groupSentAssets(created)).toEqual([]);
   });
 });
 
@@ -81,6 +258,78 @@ function sentGroups(inputs: unknown[]) {
 function cat(asset_id: string, name = 'Token', ticker = 'TKN') {
   return { asset_id, name, ticker, kind: 'token' };
 }
+
+describe('what others can do with an output', () => {
+  const outputs = (kind: string, sent: unknown) => {
+    const { created } = calculateTransaction(xch, {
+      fee: 0,
+      handles: [],
+      inputs: [spend({ asset_id: 'id', name: 'Name', kind }, [sent])],
+    } as unknown as TransactionSummary);
+    return { created, sent: groupSentAssets(created) };
+  };
+
+  it('says that anyone can claim a coin for a trade', () => {
+    const { created } = outputs('token', {
+      ...send('settlement', 1000),
+      purpose: 'trade',
+    });
+
+    expect(created[0].address).toBe('Whoever completes the trade');
+  });
+
+  it('says who a coin is meant for, and who can take it back', () => {
+    const { created, sent } = outputs('token', {
+      ...send('clawback', 1000),
+      clawback: { sender_address: 'sender', receiver_address: 'me' },
+    });
+
+    expect(created[0].address).toBe('me');
+    expect(created[0].toSelf).toBe(false);
+    expect(created[0].warnings).toEqual([
+      "Until it's claimed, this can be taken back by sender",
+    ]);
+    expect(sent[0].warnings).toEqual(created[0].warnings);
+  });
+
+  it('warns about a profile that others can recover, and the XCH in it', () => {
+    const { created, sent } = outputs('did', {
+      ...send('me', 1001),
+      is_recoverable: true,
+    });
+
+    expect(created.map((coin) => coin.address)).toEqual(['me', 'me']);
+    for (const { warnings } of [...created, ...sent]) {
+      expect(warnings).toEqual([
+        'Others can take over this profile, along with everything it holds.',
+      ]);
+    }
+  });
+});
+
+describe('XCH that new tokens are made of', () => {
+  it.each([
+    ['XCH', asset],
+    ['an NFT', { asset_id: 'id', name: 'Name', kind: 'nft' }],
+  ])('is listed when it comes from %s', (_, from) => {
+    const groups = sentGroups([
+      spend(from, [{ ...send('issuer', 5000), coin_id: 'issuer' }]),
+      {
+        ...spend(cat('a1'), [send('alice', 2000), send('bob', 3000)]),
+        coin_id: 'issuer',
+      },
+    ]);
+
+    expect(groups).toEqual([
+      {
+        badge: 'Chia',
+        total: '0.000000005 XCH',
+        recipients: ['New TKN tokens'],
+      },
+      { badge: 'CAT Token', total: '5 TKN', recipients: ['alice', 'bob'] },
+    ]);
+  });
+});
 
 describe('groupSentAssets', () => {
   afterEach(() => {

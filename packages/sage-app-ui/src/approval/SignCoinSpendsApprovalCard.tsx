@@ -1,4 +1,5 @@
 import { FileSignature } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
 import { formatMojos } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
@@ -32,10 +33,122 @@ function assetAmount(asset: Asset | null, amount: string | number) {
   return unit ? `${formatted} ${unit}` : formatted;
 }
 
+type Input = Props['approval']['summary']['inputs'][number];
+type Output = Input['outputs'][number];
+
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground'>
+      {children}
+    </div>
+  );
+}
+
+/** Only an odd amount is the singleton itself. Anything else it creates is XCH. */
+function createsXch(input: Input, output: Output) {
+  return (
+    input.asset !== null &&
+    input.asset.kind !== 'token' &&
+    BigInt(output.amount) % 2n === 0n
+  );
+}
+
+function AssetDetails({ asset }: { asset: Asset | null }) {
+  return (
+    <>
+      {asset?.assetId ? (
+        <ApprovalDetailRow
+          label={asset.kind === 'token' ? 'Asset ID' : 'ID'}
+          value={asset.assetId}
+          mono
+          breakAll
+        />
+      ) : null}
+      {asset?.impersonatesXch ? (
+        <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
+          This is not XCH. Its name or ticker looks like XCH. Check the asset ID
+          before approving.
+        </div>
+      ) : null}
+      {asset?.isRevocable ? (
+        <Warning>This token can be taken back at any time.</Warning>
+      ) : null}
+    </>
+  );
+}
+
+function OutputDetails({
+  input,
+  output,
+  title,
+  ticker,
+  isSpent = false,
+}: {
+  input: Input;
+  output: Output;
+  title: string;
+  ticker: string;
+  /** Whether the transaction spends it again, so nobody keeps it. */
+  isSpent?: boolean;
+}) {
+  return (
+    <div className='space-y-1 rounded-md border px-2 py-2'>
+      <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
+        {title}
+        {createsXch(input, output) ? ' · XCH' : ''}
+        {isSpent
+          ? ' · Spent again'
+          : output.burning
+            ? ' · Burn'
+            : output.receiving
+              ? ' · Your address'
+              : ''}
+      </div>
+      <ApprovalDetailRow
+        label='Amount'
+        value={
+          createsXch(input, output)
+            ? `${formatMojos(BigInt(output.amount), 12)} ${ticker}`
+            : assetAmount(input.asset, output.amount)
+        }
+      />
+      {output.purpose === 'trade' ? (
+        <ApprovalDetailRow label='To' value='Whoever completes the trade' />
+      ) : (
+        <ApprovalDetailRow
+          label='To'
+          value={output.clawback?.receiverAddress ?? output.address}
+          mono
+          breakAll
+        />
+      )}
+      {output.clawback ? (
+        <>
+          <ApprovalDetailRow
+            label='Can be taken back by'
+            value={output.clawback.senderAddress}
+            mono
+            breakAll
+          />
+          <Warning>
+            Until it&apos;s claimed, somebody else can take this back.
+          </Warning>
+        </>
+      ) : null}
+      {output.isRecoverable ? (
+        <Warning>
+          Others can take over this profile, along with everything it holds.
+        </Warning>
+      ) : null}
+    </div>
+  );
+}
+
 export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const { summary } = approval;
   const xchAmount = (mojos: string | number) =>
     `${formatMojos(BigInt(mojos), 12)} ${approval.ticker}`;
+  const spentCoinIds = new Set(summary.inputs.map((input) => input.coinId));
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -62,11 +175,11 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
       </div>
 
       <div className='rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300'>
-        This list can be misleading. Coins shown coming to you may not exist, or
-        may be left out when the transaction is sent. Sage can&apos;t total what
-        leaves your wallet, or guarantee that coins end up where it says here.
-        The transaction can also set conditions that aren&apos;t shown. Approve
-        it only if you trust {appName} and know what this transaction is for.
+        Coins shown coming to you may not exist. Payments marked as not
+        guaranteed can be left out. Sage can&apos;t total what leaves your
+        wallet or show every way a token can be spent. The transaction can also
+        set conditions that aren&apos;t shown. Approve it only if you trust{' '}
+        {appName} and know what this transaction is for.
       </div>
 
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
@@ -78,10 +191,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               label='Declared fee'
               value={xchAmount(summary.declaredFee)}
             />
-            <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+            <Warning>
               The fee this transaction actually pays differs from the fee it
               declares.
-            </div>
+            </Warning>
           </>
         ) : null}
       </div>
@@ -92,27 +205,14 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             key={input.coinId}
             className='space-y-2 rounded-xl border bg-background/70 p-3'
           >
-            <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+            <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
               Input {inputIndex + 1} · {assetLabel(input.asset)}
             </div>
             <ApprovalDetailRow
               label='Amount'
               value={assetAmount(input.asset, input.amount)}
             />
-            {input.asset?.assetId ? (
-              <ApprovalDetailRow
-                label={input.asset.kind === 'token' ? 'Asset ID' : 'ID'}
-                value={input.asset.assetId}
-                mono
-                breakAll
-              />
-            ) : null}
-            {input.asset?.impersonatesXch ? (
-              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
-                This is not XCH. Its name or ticker looks like XCH. Check the
-                asset ID before approving.
-              </div>
-            ) : null}
+            <AssetDetails asset={input.asset} />
             <ApprovalDetailRow
               label='From'
               value={input.address}
@@ -128,31 +228,41 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
 
             <div className='space-y-2 border-t pt-2'>
               {input.outputs.map((output, outputIndex) => (
-                <div
+                <OutputDetails
                   key={output.coinId}
-                  className='space-y-1 rounded-md border px-2 py-2'
-                >
-                  <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
-                    Output {outputIndex + 1}
-                    {output.burning
-                      ? ' · Burn'
-                      : output.receiving
-                        ? ' · Your address'
-                        : ''}
-                  </div>
-                  <ApprovalDetailRow
-                    label='Amount'
-                    value={assetAmount(input.asset, output.amount)}
-                  />
-                  <ApprovalDetailRow
-                    label='To'
-                    value={output.address}
-                    mono
-                    breakAll
-                  />
-                </div>
+                  input={input}
+                  ticker={approval.ticker}
+                  output={output}
+                  title={`Output ${outputIndex + 1}`}
+                  isSpent={spentCoinIds.has(output.coinId)}
+                />
               ))}
             </div>
+          </div>
+        ))}
+
+        {summary.unguaranteedPayments.map((input) => (
+          <div
+            key={input.coinId}
+            className='space-y-2 rounded-xl border bg-background/70 p-3'
+          >
+            <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+              Not guaranteed · {assetLabel(input.asset)}
+            </div>
+            <Warning>
+              This payment isn&apos;t guaranteed. You might not receive it, even
+              after you sign.
+            </Warning>
+            <AssetDetails asset={input.asset} />
+            {input.outputs.map((output) => (
+              <OutputDetails
+                key={output.coinId}
+                input={input}
+                ticker={approval.ticker}
+                output={output}
+                title='Payment'
+              />
+            ))}
           </div>
         ))}
       </div>

@@ -12,10 +12,14 @@ pub use take_offer::*;
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
+    use std::{collections::HashSet, slice};
 
     use chia_wallet_sdk::{
-        chia::puzzle_types::nft::NftMetadata, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH,
+        chia::puzzle_types::nft::NftMetadata,
+        driver::OptionType,
+        prelude::*,
+        puzzles::SETTLEMENT_PAYMENT_HASH,
+        test::{Simulator, SimulatorError},
     };
     use indexmap::indexmap;
     use sage_database::{NftOfferInfo, SerializedNft};
@@ -23,8 +27,8 @@ mod tests {
 
     use crate::{
         CoinSelectionAsset, Offered, PreSplitOffer, Requested, RequestedCat, TakenOffer,
-        TestWallet, WalletError, WalletNftMint, assert_before_seconds, combine_offers,
-        is_placeholder_spend,
+        TestWallet, WalletError, WalletNftMint, WalletOptionMint, assert_before_seconds,
+        combine_offers, is_placeholder_spend, run_conditions,
     };
 
     /// Asserts that an offer is in the canonical form, which other wallets expect: it encodes the
@@ -1401,6 +1405,284 @@ mod tests {
 
         // Check balances
         assert_eq!(bob.wallet.db.xch_balance().await?, 1000);
+
+        Ok(())
+    }
+
+    /// Whether the transaction is valid by itself.
+    fn validate(spend_bundle: SpendBundle) -> Result<(), SimulatorError> {
+        let mut sim = Simulator::new();
+        let coin_ids: HashSet<Bytes32> = spend_bundle
+            .coin_spends
+            .iter()
+            .map(|coin_spend| coin_spend.coin.coin_id())
+            .collect();
+
+        for coin_spend in &spend_bundle.coin_spends {
+            if !coin_ids.contains(&coin_spend.coin.parent_coin_info) {
+                sim.insert_coin(coin_spend.coin);
+            }
+        }
+
+        sim.new_transaction(spend_bundle).map(|_| ())
+    }
+
+    fn payment_assertions(coin_spends: &[CoinSpend]) -> anyhow::Result<HashSet<Bytes32>> {
+        let mut assertions = HashSet::new();
+
+        for coin_spend in coin_spends {
+            // What the offer asks for isn't always a valid spend.
+            if is_placeholder_spend(coin_spend) {
+                continue;
+            }
+
+            for condition in run_conditions(&coin_spend.puzzle_reveal, &coin_spend.solution)? {
+                if let Condition::AssertPuzzleAnnouncement(condition) = condition {
+                    assertions.insert(condition.announcement_id);
+                }
+            }
+        }
+
+        Ok(assertions)
+    }
+
+    /// Takes an offer twice with different coins, and returns the payments that each one insists on,
+    /// other than what the offer asks for.
+    /// Everything that's received has to be shown as well.
+    async fn take_twice(
+        maker: &TestWallet,
+        taker: &TestWallet,
+        offered: Offered,
+        requested: Requested,
+        fee: u64,
+    ) -> anyhow::Result<[HashSet<Bytes32>; 2]> {
+        let received = offered.cats.len()
+            + offered.nfts.len()
+            + offered.options.len()
+            + usize::from(offered.xch > 0);
+        let offer = maker.wallet.make_offer(offered, requested, None).await?;
+        let offer = maker
+            .wallet
+            .sign_transaction(offer, &maker.agg_sig, maker.master_sk.clone(), true)
+            .await?;
+        let requested = payment_assertions(&offer.coin_spends)?;
+        let mut payments = [HashSet::new(), HashSet::new()];
+
+        for payments in &mut payments {
+            let taken = taker.wallet.take_offer(offer.clone(), fee).await?;
+            let mut tx = taker.wallet.db.tx().await?;
+            for coin_spend in &taken.spend_bundle.coin_spends {
+                tx.delete_coin(coin_spend.coin.coin_id()).await?;
+            }
+            tx.commit().await?;
+            *payments = payment_assertions(&taken.spend_bundle.coin_spends)?;
+            payments.retain(|payment| !requested.contains(payment));
+
+            let spend_bundle = sign_taken_offer(taker, taken).await?;
+            validate(spend_bundle.clone())?;
+
+            let signed = taker
+                .wallet
+                .find_signed_coins(&spend_bundle.coin_spends, &taker.agg_sig, None)
+                .await?;
+            let requested = taker
+                .wallet
+                .requested_transaction(spend_bundle.coin_spends, &signed)
+                .await?;
+            assert!(requested.unguaranteed.is_empty());
+            let transaction = requested.certain;
+            assert_eq!(transaction.actual_fee, Some(fee));
+            let shown = transaction
+                .inputs
+                .iter()
+                .filter(|input| !signed.contains(&input.coin_spend.coin.coin_id()))
+                .flat_map(|input| &input.outputs)
+                .filter(|output| {
+                    let puzzle_hash = output.kind.p2_puzzle_hash();
+                    puzzle_hash.unwrap_or(output.coin.puzzle_hash) == taker.puzzle_hash
+                })
+                .count();
+            assert_eq!(shown, received);
+        }
+
+        Ok(payments)
+    }
+
+    /// Every transaction that takes an offer needs payments of its own.
+    #[test(tokio::test)]
+    async fn test_take_offer_twice() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(5000).await?;
+        let bob = alice.next(0).await?;
+
+        let mut tx = bob.wallet.db.tx().await?;
+        tx.insert_height(1).await?;
+        for _ in 0..6 {
+            let coin = bob.sim.lock().await.new_coin(bob.puzzle_hash, 1000);
+            tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+            tx.update_coin(coin.coin_id(), Bytes32::default(), bob.puzzle_hash)
+                .await?;
+        }
+        tx.commit().await?;
+
+        let (coin_spends, did) = alice.wallet.create_did(0).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        let (coin_spends, nfts) = alice
+            .wallet
+            .bulk_mint_nfts(
+                0,
+                did.info.launcher_id,
+                vec![WalletNftMint {
+                    metadata: NftMetadata::default(),
+                    p2_puzzle_hash: None,
+                    royalty_puzzle_hash: None,
+                    royalty_basis_points: 0,
+                }],
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        let (coin_spends, first_cat) = alice.wallet.issue_cat(900, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        let (coin_spends, second_cat) = alice.wallet.issue_cat(10, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        let (coin_spends, option) = alice
+            .wallet
+            .mint_option(
+                WalletOptionMint {
+                    expiration_seconds: 1 << 40,
+                    underlying_type: OptionType::Xch { amount: 100 },
+                    strike_type: OptionType::Xch { amount: 200 },
+                },
+                0,
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        let option = Offered {
+            options: vec![option.info.launcher_id],
+            ..Default::default()
+        };
+        let tokens = Offered {
+            cats: indexmap! { first_cat => 900, second_cat => 10 },
+            ..Default::default()
+        };
+        let nft_and_token = Offered {
+            nfts: vec![nfts[0].info.launcher_id],
+            cats: indexmap! { first_cat => 900 },
+            ..Default::default()
+        };
+
+        for (offered, received) in [(tokens, 2), (nft_and_token, 2), (option, 1)] {
+            let requested = Requested {
+                xch: 1000,
+                ..Default::default()
+            };
+            let [first, second] = take_twice(&alice, &bob, offered, requested, 0).await?;
+            assert_eq!(first.len(), received);
+            assert!(first.is_disjoint(&second), "{first:?} {second:?}");
+        }
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_take_xch_offer_twice() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1010).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let (coin_spends, offered_cat) = alice.wallet.issue_cat(10, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        let (coin_spends, asset_id) = bob.wallet.issue_cat(1000, 0, None).await?;
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+        let coin_spends = bob
+            .wallet
+            .send_cat(
+                asset_id,
+                vec![(bob.puzzle_hash, 500)],
+                0,
+                true,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+
+        let offered = Offered {
+            xch: 1000,
+            cats: indexmap! { offered_cat => 10 },
+            ..Default::default()
+        };
+        let requested = Requested {
+            cats: indexmap! { asset_id => RequestedCat {
+                amount: 400,
+                hidden_puzzle_hash: None,
+            } },
+            ..Default::default()
+        };
+        // The fee comes out of the XCH that's received.
+        let [first, second] = take_twice(&alice, &bob, offered, requested, 20).await?;
+        assert_eq!(first.len(), 2);
+        assert!(first.is_disjoint(&second), "{first:?} {second:?}");
+
+        Ok(())
+    }
+
+    /// Whoever has several versions of an offer can only take one of them as it is.
+    #[test(tokio::test)]
+    async fn test_offer_versions() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1500).await?;
+        let (coin_spends, asset_id) = alice.wallet.issue_cat(500, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        alice.wallet.set_transaction_expiration(0);
+
+        for (cat, xch) in [(100, 100), (200, 100), (100, 200), (200, 200), (100, 100)] {
+            let offered = Offered {
+                xch,
+                cats: indexmap! { asset_id => cat },
+                ..Default::default()
+            };
+            let requested = Requested {
+                cats: indexmap! { Bytes32::default() => RequestedCat {
+                    amount: 400,
+                    hidden_puzzle_hash: None,
+                } },
+                ..Default::default()
+            };
+            let offer = alice.wallet.make_offer(offered, requested, None).await?;
+            let sent = alice
+                .wallet
+                .send_cat(
+                    asset_id,
+                    vec![(alice.puzzle_hash, cat)],
+                    xch,
+                    true,
+                    vec![],
+                    None,
+                )
+                .await?;
+
+            for coin_spends in [offer.coin_spends, sent] {
+                alice
+                    .wallet
+                    .sign_transaction(
+                        SpendBundle::new(coin_spends, Signature::default()),
+                        &alice.agg_sig,
+                        alice.master_sk.clone(),
+                        false,
+                    )
+                    .await?;
+            }
+        }
 
         Ok(())
     }

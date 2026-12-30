@@ -84,7 +84,7 @@ export const columns = (
               </TooltipTrigger>
               <TooltipContent>
                 <p>
-                  <Trans>Asset can be revoked by the issuer</Trans>
+                  <Trans>This token can be taken back at any time.</Trans>
                 </p>
               </TooltipContent>
             </Tooltip>

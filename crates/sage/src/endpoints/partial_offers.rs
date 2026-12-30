@@ -17,7 +17,7 @@ use sage_wallet::{
 
 use crate::{
     Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
-    parse_asset_id, parse_hash, parse_token_id, selectable_coin_ids, unix_time,
+    parse_asset_id, parse_token_id, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -129,10 +129,19 @@ impl Sage {
                     None
                 }
                 PartialOfferSource::Wallet => {
-                    let hash = match req.requested_asset.hidden_puzzle_hash {
-                        Some(hash) => Some(parse_hash(hash)?),
-                        None => wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?,
-                    };
+                    let hash = super::offers::requested_cat_terms(
+                        &wallet,
+                        asset_id,
+                        req.requested_asset.hidden_puzzle_hash,
+                        req.require_explicit_terms,
+                    )
+                    .await?;
+                    if self
+                        .has_other_revocation_terms(asset_id, hash, true)
+                        .await?
+                    {
+                        return Err(Error::OfferRevocationTerms);
+                    }
                     self.cache_cat(asset_id, hash).await?;
                     hash
                 }
@@ -263,23 +272,19 @@ impl Sage {
             return Err(Error::OfferExpired);
         }
 
-        // A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet
-        // holds the CAT as something else than the offer has it, the wallet wouldn't keep
-        // what it received, and what's shown for the CAT wouldn't be what's traded.
-        for asset in [
-            partial_offer.info.offered_asset,
-            partial_offer.info.requested_asset,
+        for (asset, is_received) in [
+            (partial_offer.info.offered_asset, true),
+            (partial_offer.info.requested_asset, false),
         ] {
             if let PartialOfferAsset::Cat {
                 asset_id,
                 hidden_puzzle_hash,
             } = asset
-                && let Some(existing) = wallet.db.existing_hidden_puzzle_hash(asset_id).await?
-                && existing != hidden_puzzle_hash
+                && self
+                    .has_other_revocation_terms(asset_id, hidden_puzzle_hash, is_received)
+                    .await?
             {
-                return Err(invalid(
-                    "the offer's CAT has other revocation terms than the same CAT in this wallet",
-                ));
+                return Err(Error::OfferRevocationTerms);
             }
         }
 

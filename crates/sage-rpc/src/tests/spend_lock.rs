@@ -41,6 +41,7 @@ fn offer(auto_import: bool) -> MakeOffer {
     };
 
     MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![xch(600)],
         offered_assets: vec![xch(300)],
@@ -52,6 +53,91 @@ fn offer(auto_import: bool) -> MakeOffer {
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
     }
+}
+
+#[tokio::test]
+async fn repeated_cat_ids_require_matching_terms() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    wallet_with_one_coin(&mut app).await?;
+    let sage = app.sage.read().await;
+    for second in [None, Some("08".repeat(32)), Some("07".repeat(32))] {
+        let mut req = offer(false);
+        req.require_explicit_terms = true;
+        req.requested_assets = vec![
+            OfferAmount {
+                asset_id: Some("ab".repeat(32)),
+                hidden_puzzle_hash: Some("07".repeat(32)),
+                amount: Amount::u64(1),
+            },
+            OfferAmount {
+                asset_id: Some("AB".repeat(32)),
+                hidden_puzzle_hash: second.clone(),
+                amount: Amount::u64(5),
+            },
+        ];
+        let result = sage.make_offer_royalties(req).await;
+        if second == Some("07".repeat(32)) {
+            result?;
+        } else {
+            assert!(matches!(result, Err(sage::Error::OfferRevocationTerms)));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn requested_terms_learned_while_waiting_for_spends_require_new_approval() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    wallet_with_one_coin(&mut app).await?;
+    let sage = app.sage.read().await;
+    let wallet = sage.wallet()?;
+    let mut req = offer(false);
+    req.require_explicit_terms = true;
+    req.requested_assets[0].asset_id = Some("ab".repeat(32));
+    sage.make_offer_royalties(req.clone()).await?;
+    let partial = sage_api::MakePartialOffer {
+        require_explicit_terms: true,
+        offered_asset: req.offered_assets[0].clone(),
+        requested_asset: req.requested_assets[0].clone(),
+        min_requested_amount: None,
+        required_fee: None,
+        expires_at_second: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        coin_ids: None,
+    };
+
+    let held = wallet.lock_spends().await;
+    let mut full = Box::pin(sage.make_offer(req));
+    let mut partial = Box::pin(sage.make_partial_offer(partial));
+    tokio::select! {
+        biased;
+        _ = &mut full => panic!("offer did not wait for the spend lock"),
+        _ = &mut partial => panic!("partial offer did not wait for the spend lock"),
+        () = std::future::ready(()) => {}
+    }
+    wallet
+        .db
+        .insert_asset(sage_database::Asset {
+            hash: [0xab; 32].into(),
+            kind: sage_database::AssetKind::Token,
+            hidden_puzzle_hash: Some([7; 32].into()),
+            name: None,
+            ticker: None,
+            precision: 3,
+            icon_url: None,
+            description: None,
+            is_sensitive_content: false,
+            is_visible: true,
+        })
+        .await?;
+    drop(held);
+    assert!(matches!(full.await, Err(sage::Error::OfferRevocationTerms)));
+    assert!(matches!(
+        partial.await,
+        Err(sage::Error::OfferRevocationTerms)
+    ));
+    Ok(())
 }
 
 /// Runs both requests at once, failing rather than hanging if they deadlock. The requests
@@ -322,7 +408,9 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
 
 #[tokio::test]
 async fn matching_address_only_mint_preserves_the_handle_warning() -> Result<()> {
-    use super::recipients::{address, confirm, puzzle_hash, store_handle, stored_handle};
+    use super::recipients::{
+        address, confirm, puzzle_hash, review_same_draft, store_handle, stored_handle,
+    };
 
     let mut app = TestApp::new().await?;
     let (_, did_id) = wallet_with_did(&mut app).await?;
@@ -340,25 +428,9 @@ async fn matching_address_only_mint_preserves_the_handle_warning() -> Result<()>
             "confirmed_handles": [confirm("alice", address(1))]
         }))?)
         .await?;
-    let direct = app
-        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
-            "mints": [{"address": address(1)}],
-            "did_id": did_id,
-            "fee": 0
-        }))?)
-        .await?;
-    // Matching spends need not be returned in the same order.
-    let sorted = |spends: &[sage_api::CoinSpendJson]| {
-        let mut encoded = spends
-            .iter()
-            .map(serde_json::to_string)
-            .collect::<serde_json::Result<Vec<_>>>()?;
-        encoded.sort_unstable();
-        anyhow::Ok(encoded)
-    };
-    assert_eq!(sorted(&draft.coin_spends)?, sorted(&direct.coin_spends)?);
+    review_same_draft(&app, &[]).await?;
     app.sign_coin_spends(SignCoinSpends {
-        coin_spends: direct.coin_spends,
+        coin_spends: draft.coin_spends,
         auto_submit: true,
         partial: false,
         aggregated_signature: None,

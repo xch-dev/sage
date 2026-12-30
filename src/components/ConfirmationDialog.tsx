@@ -13,7 +13,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { useFeeRates } from '@/hooks/useFeeRates';
 import { useWallet } from '@/contexts/WalletContext';
 import { IDENTITY_SIGNATURE, stringifySpendBundle } from '@/lib/spendBundle';
-import { fromMojos } from '@/lib/utils';
+import { fromMojos, isAddress } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -48,6 +48,7 @@ import {
 import { CopyButton } from './CopyButton';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { ReadOnlyButton } from './ReadOnlyButton';
+import { TakeBackWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
@@ -384,22 +385,25 @@ export default function ConfirmationDialog({
                                       {address}
                                     </div>
                                     <AddressLabels address={address} compact />
-                                    {address !== t`Permanently Burned` &&
-                                      address !== t`You` &&
-                                      address !== t`Change` && (
-                                        <CopyButton
-                                          value={address}
-                                          className='h-4 w-4 shrink-0'
-                                          onCopy={() =>
-                                            toast.success(
-                                              t`Address copied to clipboard`,
-                                            )
-                                          }
-                                        />
-                                      )}
+                                    {isAddress(address) && (
+                                      <CopyButton
+                                        value={address}
+                                        className='h-4 w-4 shrink-0'
+                                        onCopy={() =>
+                                          toast.success(
+                                            t`Address copied to clipboard`,
+                                          )
+                                        }
+                                      />
+                                    )}
                                   </div>
                                 ))}
                               </div>
+                              {group.warnings.map((warning) => (
+                                <TakeBackWarning key={warning} className='mt-1'>
+                                  {warning}
+                                </TakeBackWarning>
+                              ))}
                             </div>
                           </div>
                         );
@@ -437,7 +441,7 @@ export default function ConfirmationDialog({
                           .sort((a, b) => a.sort - b.sort)
                           .map((item) => (
                             <div
-                              key={item.coinId}
+                              key={`${item.coinId}-${item.badge}`}
                               className='flex flex-col gap-1.5 rounded-md border p-2'
                             >
                               <div className='flex items-center justify-between'>
@@ -502,13 +506,18 @@ export default function ConfirmationDialog({
                         .sort((a, b) => a.sort - b.sort)
                         .map((item) => (
                           <div
-                            key={item.label}
+                            key={`${item.coinId}-${item.badge}`}
                             className='flex flex-col gap-1.5 rounded-md border p-2'
                           >
                             <div className='flex items-center justify-between'>
                               <Badge className='shrink-0'>{item.badge}</Badge>
                               <div className='font-medium'>{item.label}</div>
                             </div>
+                            {item.warnings.map((warning) => (
+                              <TakeBackWarning key={warning}>
+                                {warning}
+                              </TakeBackWarning>
+                            ))}
                             <div className='flex items-center gap-1.5'>
                               <ForwardIcon
                                 className='w-4 h-4 shrink-0 text-blue-500'
@@ -518,19 +527,17 @@ export default function ConfirmationDialog({
                                 {item.address}
                               </div>
                               <AddressLabels address={item.address} compact />
-                              {item.address !== t`Permanently Burned` &&
-                                item.address !== t`You` &&
-                                item.address !== t`Change` && (
-                                  <CopyButton
-                                    value={item.address}
-                                    className='h-4 w-4 shrink-0'
-                                    onCopy={() =>
-                                      toast.success(
-                                        t`Address copied to clipboard`,
-                                      )
-                                    }
-                                  />
-                                )}
+                              {isAddress(item.address) && (
+                                <CopyButton
+                                  value={item.address}
+                                  className='h-4 w-4 shrink-0'
+                                  onCopy={() =>
+                                    toast.success(
+                                      t`Address copied to clipboard`,
+                                    )
+                                  }
+                                />
+                              )}
                             </div>
                           </div>
                         ))}

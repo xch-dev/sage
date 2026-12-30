@@ -26,7 +26,26 @@ pub enum CoinKind {
     },
 }
 
+/// Whether others are able to recover a DID, which makes it theirs. Some wallets always have a
+/// recovery list, but nobody can use an empty one.
+pub(crate) fn is_did_recoverable(info: &SerializedDidInfo) -> bool {
+    info.num_verifications_required > 0
+        && info
+            .recovery_list_hash
+            .is_some_and(|hash| hash != ().tree_hash().into())
+}
+
 impl CoinKind {
+    /// Whether somebody else can spend the coin as well, no matter what its p2 puzzle is. The issuer
+    /// of a revocable token can, and so can those who are able to recover a DID.
+    pub fn has_other_owner(&self) -> bool {
+        match self {
+            Self::Cat { info } => info.hidden_puzzle_hash.is_some(),
+            Self::Did { info } => is_did_recoverable(info),
+            Self::Unknown | Self::Launcher | Self::Nft { .. } | Self::Option { .. } => false,
+        }
+    }
+
     pub fn from_puzzle(puzzle: &Program) -> Result<Self, WalletError> {
         let mut allocator = Allocator::new();
 

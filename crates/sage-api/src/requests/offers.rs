@@ -19,6 +19,9 @@ use super::TransactionResponse;
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MakeOffer {
+    /// Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+    #[serde(default)]
+    pub require_explicit_terms: bool,
     /// Assets requested in the offer
     pub requested_assets: Vec<OfferAmount>,
     /// Assets offered in exchange
@@ -109,6 +112,9 @@ pub struct MakeOfferResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MakePartialOffer {
+    /// Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+    #[serde(default)]
+    pub require_explicit_terms: bool,
     /// The asset and amount to lock in the offer
     pub offered_asset: OfferAmount,
     /// The asset to be paid in, and the amount that fills the whole offer, which sets the price

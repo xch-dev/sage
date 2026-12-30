@@ -252,14 +252,6 @@ pub enum Error {
     #[error("Missing offer: {0}")]
     MissingOffer(Bytes32),
 
-    /// A saved offer whose option details aren't stored. The offer itself exists, so this
-    /// isn't reported as not found.
-    #[error("Missing option {option_id} of saved offer {offer_id}")]
-    MissingOfferOption {
-        offer_id: Bytes32,
-        option_id: Bytes32,
-    },
-
     #[error(
         "Offer {0} can't be cancelled on-chain until the transaction splitting its coins is confirmed"
     )]
@@ -356,6 +348,32 @@ pub enum Error {
 
     #[error("{0}")]
     Splash(#[from] SplashError),
+
+    #[error(
+        "A CAT in the offer has other revocation terms than the same CAT in this wallet, so it \
+        can't be traded"
+    )]
+    OfferRevocationTerms,
+
+    #[error(
+        "The offer doesn't ask for NFT or option {0} itself, or asks for other payments made with it"
+    )]
+    OfferSingletonPayments(Bytes32),
+
+    #[error(
+        "Option {0} couldn't be verified, so it might not hold what it says. Make sure you're \
+        connected to a peer and try again"
+    )]
+    UnverifiedOption(Bytes32),
+
+    #[error(
+        "Option {0} can't be exercised by this wallet: its strike CAT has other revocation terms \
+        than the same CAT in this wallet"
+    )]
+    OptionRevocationTerms(Bytes32),
+
+    #[error("Option {0} doesn't hold anything anymore, so it can't be exercised")]
+    EmptyOption(Bytes32),
 }
 
 fn recipient_errors_message(errors: &[RecipientError]) -> String {
@@ -433,7 +451,6 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
-            | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::UnknownFingerprint
@@ -502,6 +519,11 @@ impl Error {
             | Self::DuplicateContactName { .. }
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
+            | Self::OfferRevocationTerms
+            | Self::OfferSingletonPayments(..)
+            | Self::UnverifiedOption(..)
+            | Self::OptionRevocationTerms(..)
+            | Self::EmptyOption(..)
             | Self::OfferPending(..) => ErrorKind::Api,
         }
     }

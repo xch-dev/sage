@@ -1016,7 +1016,7 @@ pub struct SignCoinSpendsResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Transactions",
-        description = "Summarize what coin spends would do, without signing or submitting them."
+        description = "Summarize what coin spends would do, without signing or submitting them. If they need the wallet's signature, only what is certain to happen once it signs them is included, since other spends can still be changed or left out."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]

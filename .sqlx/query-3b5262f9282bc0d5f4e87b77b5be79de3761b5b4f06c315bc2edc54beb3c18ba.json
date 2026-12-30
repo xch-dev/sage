@@ -6,22 +6,46 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "mempool_items",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "aggregated_signature",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "mempool_items",
+            "name": "aggregated_signature"
+          }
+        }
       },
       {
         "name": "fee",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "mempool_items",
+            "name": "fee"
+          }
+        }
       },
       {
         "name": "submitted_timestamp",
         "ordinal": 3,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mempool_items",
+            "name": "submitted_timestamp"
+          }
+        }
       }
     ],
     "parameters": {

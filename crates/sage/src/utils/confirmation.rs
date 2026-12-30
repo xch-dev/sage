@@ -1,13 +1,13 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
-    Amount, CoinJson, CoinSpendJson, HandleRecord, SpendBundleJson, TransactionInput,
-    TransactionOutput, TransactionSummary,
+    Amount, CoinJson, CoinSpendJson, HandleRecord, OutputClawback, OutputPurpose, SpendBundleJson,
+    TransactionInput, TransactionOutput, TransactionSummary,
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
-use sage_wallet::{CoinKind, Transaction, compute_nft_info};
+use sage_wallet::{CoinKind, RequestedTransaction, Transaction, compute_nft_info};
 
 use crate::{Error, HandleSend, Result, Sage};
 
@@ -30,10 +30,48 @@ impl Sage {
         coin_spends: Vec<CoinSpend>,
         mut cache: ConfirmationInfo,
     ) -> Result<TransactionSummary> {
-        let wallet = self.wallet()?;
-
         let cost = self.cost_rules().await?.cost(&coin_spends);
         let transaction = Transaction::from_coin_spends(coin_spends)?;
+
+        self.summarize_transaction(transaction, cost, &mut cache, false)
+            .await
+    }
+
+    /// Summarizes a transaction that Sage didn't make, with only what's certain to happen if the
+    /// wallet signs it. Other payments to the wallet are listed separately.
+    pub(crate) async fn summarize_request(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+    ) -> Result<TransactionSummary> {
+        let wallet = self.wallet()?;
+        let master_pk = self.keychain.extract_public_key(wallet.fingerprint)?;
+        let signed = wallet
+            .find_signed_coins(&coin_spends, &wallet.agg_sig_constants, master_pk)
+            .await?;
+
+        let cost = self.cost_rules().await?.cost(&coin_spends);
+        let RequestedTransaction {
+            certain,
+            unguaranteed,
+        } = wallet.requested_transaction(coin_spends, &signed).await?;
+
+        let mut cache = ConfirmationInfo::default();
+        let mut summary = self
+            .summarize_transaction(certain, cost, &mut cache, true)
+            .await?;
+        summary.unguaranteed_payments = self
+            .summarize_inputs(unguaranteed, &mut cache, true)
+            .await?;
+        Ok(summary)
+    }
+
+    async fn summarize_transaction(
+        &self,
+        transaction: Transaction,
+        cost: Option<u64>,
+        cache: &mut ConfirmationInfo,
+        is_request: bool,
+    ) -> Result<TransactionSummary> {
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
         // the rest must come from spends that aren't here, like one that creates more than it
@@ -43,8 +81,33 @@ impl Sage {
             .filter(|actual_fee| *actual_fee >= declared_fee)
             .unwrap_or(declared_fee);
 
-        let input_coins: HashMap<Bytes32, Coin> = transaction
-            .inputs
+        Ok(TransactionSummary {
+            fee: Amount::u64(fee),
+            declared_fee: Amount::u64(declared_fee),
+            cost,
+            inputs: self
+                .summarize_inputs(transaction.inputs, cache, is_request)
+                .await?,
+            unguaranteed_payments: Vec::new(),
+            handles: mem::take(&mut cache.handles),
+        })
+    }
+
+    async fn summarize_inputs(
+        &self,
+        transaction_inputs: Vec<sage_wallet::TransactionInput>,
+        cache: &mut ConfirmationInfo,
+        is_request: bool,
+    ) -> Result<Vec<TransactionInput>> {
+        let wallet = self.wallet()?;
+        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
+        let default_asset = if is_request {
+            wallet.db.asset(Bytes32::default()).await?
+        } else {
+            None
+        };
+
+        let input_coins: HashMap<Bytes32, Coin> = transaction_inputs
             .iter()
             .map(|input| {
                 let coin = input.coin_spend.coin;
@@ -52,12 +115,13 @@ impl Sage {
             })
             .collect();
 
-        let mut inputs = Vec::with_capacity(transaction.inputs.len());
+        let mut inputs = Vec::with_capacity(transaction_inputs.len());
 
-        for input in transaction.inputs {
+        for input in transaction_inputs {
             let coin = input.coin_spend.coin;
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
+            let mut has_other_revocation_terms = false;
 
             let unnamed = match &input.kind {
                 CoinKind::Launcher | CoinKind::Unknown => None,
@@ -85,6 +149,10 @@ impl Sage {
                 }
                 CoinKind::Cat { info } => {
                     p2_puzzle_hash = info.p2_puzzle_hash;
+                    has_other_revocation_terms = self
+                        .has_other_revocation_terms(info.asset_id, info.hidden_puzzle_hash, true)
+                        .await?;
+
                     // What the wallet has saved for the CAT can differ from this coin.
                     match self.cache_cat(info.asset_id, info.hidden_puzzle_hash).await {
                         Ok(mut asset) => {
@@ -105,7 +173,7 @@ impl Sage {
                             info.launcher_id,
                             metadata,
                             info.metadata_updater_puzzle_hash,
-                            &mut cache,
+                            cache,
                         )
                         .await?,
                     )
@@ -117,7 +185,7 @@ impl Sage {
 
             // The spend chooses its asset ID, so it could name XCH or another kind of asset.
             let asset = match unnamed {
-                None => asset,
+                None => asset.or_else(|| default_asset.clone()),
                 Some(unnamed) if unnamed.hash == Bytes32::default() => None,
                 Some(unnamed) => Some(
                     asset
@@ -126,24 +194,61 @@ impl Sage {
                 ),
             };
 
-            let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
+            let address = self.encode_address(p2_puzzle_hash)?;
 
             let mut outputs = Vec::new();
 
             for output in input.outputs {
-                let p2_puzzle_hash = output
+                let coin_id = output.coin.coin_id();
+                let own_p2_puzzle_hash = output
                     .kind
-                    .receiver_custody_p2_puzzle_hash()
+                    .p2_puzzle_hash()
                     .unwrap_or(output.coin.puzzle_hash);
 
-                let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
+                // If somebody else can take the coin back, it isn't the receiver's yet.
+                let clawback = match output.kind.clawback_puzzle_hashes() {
+                    Some((sender, receiver))
+                        if !wallet.db.is_custody_p2_puzzle_hash(sender).await? =>
+                    {
+                        Some(OutputClawback {
+                            sender_address: self.encode_address(sender)?,
+                            receiver_address: self.encode_address(receiver)?,
+                        })
+                    }
+                    _ => None,
+                };
+
+                let p2_puzzle_hash = if output.is_shared {
+                    SETTLEMENT_PAYMENT_HASH.into()
+                } else if has_other_revocation_terms {
+                    // The wallet wouldn't keep it, since it isn't the same as what it has.
+                    output.coin.puzzle_hash
+                } else if clawback.is_some() {
+                    own_p2_puzzle_hash
+                } else {
+                    output
+                        .kind
+                        .receiver_custody_p2_puzzle_hash()
+                        .unwrap_or(output.coin.puzzle_hash)
+                };
+
+                // Anyone can claim it, unless it's already used in this transaction.
+                let is_traded = output.is_shared
+                    || own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+                        && !input_coins.contains_key(&coin_id);
+                let is_recoverable = output.kind.is_recoverable();
+                let is_own = wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?;
 
                 outputs.push(TransactionOutput {
-                    coin_id: hex::encode(output.coin.coin_id()),
+                    coin_id: hex::encode(coin_id),
                     amount: Amount::u64(output.coin.amount),
-                    address,
-                    receiving: wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
+                    address: self.encode_address(p2_puzzle_hash)?,
+                    // Sage doesn't add anything to a profile, so it only holds more after a request.
+                    receiving: is_own && !(is_request && is_recoverable),
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
+                    purpose: is_traded.then_some(OutputPurpose::Trade),
+                    clawback,
+                    is_recoverable,
                 });
             }
 
@@ -156,13 +261,11 @@ impl Sage {
             });
         }
 
-        Ok(TransactionSummary {
-            fee: Amount::u64(fee),
-            declared_fee: Amount::u64(declared_fee),
-            cost,
-            inputs,
-            handles: cache.handles,
-        })
+        Ok(inputs)
+    }
+
+    fn encode_address(&self, puzzle_hash: Bytes32) -> Result<String> {
+        Ok(Address::new(puzzle_hash, self.network().prefix()).encode()?)
     }
 }
 

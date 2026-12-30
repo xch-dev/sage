@@ -137,17 +137,16 @@ pub struct OptionContext {
     pub creator_puzzle_hash: Bytes32,
 }
 
+/// Looks up what an option holds, or returns `None` if it isn't a valid one. An option can't exist
+/// without its launcher and first coin, so it's an error if the peer doesn't have them (yet).
 pub async fn fetch_option(
     peer: &WalletPeer,
     genesis_challenge: Bytes32,
     info: &OptionInfo,
 ) -> Result<Option<OptionContext>, WalletError> {
-    let Some(launcher) = peer
-        .fetch_optional_coin_spend(info.launcher_id, genesis_challenge)
-        .await?
-    else {
-        return Ok(None);
-    };
+    let launcher = peer
+        .fetch_coin_spend(info.launcher_id, genesis_challenge)
+        .await?;
 
     let mut allocator = Allocator::new();
 
@@ -164,12 +163,39 @@ pub async fn fetch_option(
 
     let metadata = launcher_solution.key_value_list;
 
-    let Some(launcher_parent) = peer
-        .fetch_optional_coin_spend(launcher.coin.parent_coin_info, genesis_challenge)
-        .await?
-    else {
+    // The database can't store a later expiration than this, so it's not a supported option.
+    if i64::try_from(metadata.expiration_seconds).is_err() {
+        return Ok(None);
+    }
+
+    // It has to have been this option from the start.
+    let eve = Coin::new(
+        info.launcher_id,
+        launcher_solution.singleton_puzzle_hash,
+        launcher_solution.amount,
+    );
+
+    let eve_spend = peer
+        .fetch_coin_spend(eve.coin_id(), genesis_challenge)
+        .await?;
+
+    let eve_puzzle = eve_spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let eve_puzzle = Puzzle::parse(&allocator, eve_puzzle);
+
+    let Ok(Some((eve_info, _))) = OptionInfo::parse(&allocator, eve_puzzle) else {
         return Ok(None);
     };
+
+    if eve_info.launcher_id != info.launcher_id
+        || eve_info.underlying_coin_id != info.underlying_coin_id
+        || eve_info.underlying_delegated_puzzle_hash != info.underlying_delegated_puzzle_hash
+    {
+        return Ok(None);
+    }
+
+    let launcher_parent = peer
+        .fetch_coin_spend(launcher.coin.parent_coin_info, genesis_challenge)
+        .await?;
 
     let launcher_parent_puzzle = launcher_parent.puzzle_reveal.to_clvm(&mut allocator)?;
     let launcher_parent_solution = launcher_parent.solution.to_clvm(&mut allocator)?;

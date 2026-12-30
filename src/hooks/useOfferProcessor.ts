@@ -75,6 +75,7 @@ export function useOfferProcessor({
     }));
 
     const requestedTokens = offerState.requested.tokens.map((token) => ({
+      hidden_puzzle_hash: token.hidden_puzzle_hash,
       asset_id: token.asset_id,
       amount: toMojos(token.amount.toString(), token.asset_id ? 3 : 12),
     }));
@@ -112,6 +113,7 @@ export function useOfferProcessor({
         const requiredFee = offerState.partialRequiredFee?.trim();
 
         const data = await commands.makePartialOffer({
+          require_explicit_terms: true,
           offered_asset: offeredTokens[0],
           requested_asset: requestedTokens[0],
           min_requested_amount: minAmount
@@ -166,6 +168,7 @@ export function useOfferProcessor({
           ];
 
           const data = await commands.makeOffer({
+            require_explicit_terms: true,
             offered_assets: offeredAssets,
             requested_assets: requestedAssets,
             fee,
@@ -208,6 +211,7 @@ export function useOfferProcessor({
         ];
 
         const data = await commands.makeOffer({
+          require_explicit_terms: true,
           offered_assets: offeredAssets,
           requested_assets: requestedAssets,
           fee,

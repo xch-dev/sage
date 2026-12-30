@@ -3,9 +3,12 @@ use std::{collections::hash_map::Entry, time::Duration};
 use chia_wallet_sdk::prelude::*;
 use futures_util::{Stream, StreamExt, TryStreamExt, future::join_all, stream};
 use indexmap::IndexMap;
+use itertools::Itertools;
 use sage_assets::{DexieCat, fetch_uris_with_hash};
-use sage_database::{Asset, AssetKind, Database, NftUpdaterKind, ParsedNftMetadata};
-use sage_wallet::WalletError;
+use sage_database::{
+    Asset, AssetKind, Database, NftUpdaterKind, OptionAssetsRow, OptionOfferInfo, ParsedNftMetadata,
+};
+use sage_wallet::{FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, WalletError, fetch_coins_from_peers};
 use tokio::time::timeout;
 
 use crate::{ConfirmationInfo, Error, ExtractedNftData, Result, Sage, extract_nft_data};
@@ -138,6 +141,27 @@ impl Sage {
         })
     }
 
+    /// Whether the wallet already holds a CAT with other revocation terms. A CAT is either
+    /// revocable, with one hidden puzzle hash, or it isn't. If they conflict, the wallet couldn't
+    /// pay with it, or wouldn't keep what it received. The exception is receiving a CAT that isn't
+    /// revocable, which replaces the ones that are.
+    pub(crate) async fn has_other_revocation_terms(
+        &self,
+        asset_id: Bytes32,
+        hidden_puzzle_hash: Option<Bytes32>,
+        is_received: bool,
+    ) -> Result<bool> {
+        let existing = self
+            .wallet()?
+            .db
+            .existing_hidden_puzzle_hash(asset_id)
+            .await?;
+
+        Ok(existing.is_some_and(|existing| {
+            existing != hidden_puzzle_hash && !(is_received && hidden_puzzle_hash.is_none())
+        }))
+    }
+
     pub async fn cache_cat(
         &self,
         asset_id: Bytes32,
@@ -249,20 +273,103 @@ impl Sage {
         Ok(asset)
     }
 
-    pub async fn cache_option(&self, launcher_id: Bytes32) -> Result<Asset> {
+    /// Looks up an option that's part of an offer, given what its contract says about it. What
+    /// the option was made to hold is only known once that has been checked on-chain, and it never
+    /// changes. Whether it still holds that is up to [`Self::check_options_are_held`].
+    pub(crate) async fn offer_option(
+        &self,
+        launcher_id: Bytes32,
+        info: OptionOfferInfo,
+    ) -> Result<(Asset, OptionAssetsRow)> {
         let wallet = self.wallet()?;
 
-        let peer = self.peer_state.lock().await.acquire_peer();
+        if wallet.db.offer_option_info(launcher_id).await? != Some(info) {
+            let peer = self.peer_state.lock().await.acquire_peer();
 
-        wallet
-            .fetch_offer_option_info(peer.as_ref(), launcher_id)
-            .await?;
+            wallet
+                .fetch_offer_option_info(peer.as_ref(), launcher_id)
+                .await?;
 
-        let Some(asset) = wallet.db.asset(launcher_id).await? else {
-            return Err(Error::MissingOption(launcher_id));
-        };
+            if wallet.db.offer_option_info(launcher_id).await? != Some(info) {
+                return Err(Error::UnverifiedOption(launcher_id));
+            }
+        }
 
-        Ok(asset)
+        let asset = wallet.db.asset(launcher_id).await?;
+        let option_assets = wallet.db.option_assets(launcher_id).await?;
+
+        // The strike has to be a CAT, but it might turn out that there's no such CAT.
+        asset
+            .zip(option_assets)
+            .filter(|(_, row)| row.strike_asset.kind == AssetKind::Token)
+            .ok_or(Error::UnverifiedOption(launcher_id))
+    }
+
+    /// Checks the options that the wallet would pay for: what they hold, that they still hold it,
+    /// and that the wallet could pay what it takes to exercise them.
+    pub(crate) async fn check_received_options(
+        &self,
+        options: Vec<(Bytes32, OptionOfferInfo)>,
+    ) -> Result<()> {
+        for &(launcher_id, info) in &options {
+            let (_, assets) = self.offer_option(launcher_id, info).await?;
+            let strike = assets.strike_asset;
+
+            if self
+                .has_other_revocation_terms(strike.hash, strike.hidden_puzzle_hash, false)
+                .await?
+            {
+                return Err(Error::OptionRevocationTerms(launcher_id));
+            }
+        }
+
+        self.check_options_are_held(&options).await
+    }
+
+    /// Checks that what the options hold hasn't been taken out of them. The creator of an option
+    /// can do that once it has expired, and the issuer of a revocable CAT can at any time.
+    pub(crate) async fn check_options_are_held(
+        &self,
+        options: &[(Bytes32, OptionOfferInfo)],
+    ) -> Result<()> {
+        if options.is_empty() {
+            return Ok(());
+        }
+
+        // Don't hold the peer lock across network requests, which would stall syncing.
+        let peers = self
+            .peer_state
+            .lock()
+            .await
+            .peers_by_peak()
+            .take(MAX_PEER_ATTEMPTS)
+            .cloned()
+            .collect_vec();
+
+        let coin_states = fetch_coins_from_peers(
+            &peers,
+            options
+                .iter()
+                .map(|(_, info)| info.underlying_coin_hash)
+                .collect(),
+            self.wallet()?.genesis_challenge,
+            FETCH_COINS_TIMEOUT,
+        )
+        .await?;
+
+        for &(launcher_id, info) in options {
+            // The peer might not have caught up yet if it doesn't have the coin.
+            let coin_state = coin_states
+                .iter()
+                .find(|coin_state| coin_state.coin.coin_id() == info.underlying_coin_hash)
+                .ok_or(Error::UnverifiedOption(launcher_id))?;
+
+            if coin_state.spent_height.is_some() {
+                return Err(Error::EmptyOption(launcher_id));
+            }
+        }
+
+        Ok(())
     }
 }
 

@@ -8,6 +8,8 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { toAddress } from '@/lib/utils';
+import { useWalletState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +60,8 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  getToken: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
 }));
@@ -80,13 +84,19 @@ vi.mock('@/bindings', () => ({
     },
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
+    viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     getOffer: async () => ({ offer: null }),
+    getToken: (args: unknown) => host.getToken(args),
   },
 }));
 
 // The offer summary's own rendering isn't what these tests are about.
 vi.mock('@/components/OfferCard', () => ({
   OfferCard: () => <div>Offer details</div>,
+}));
+
+vi.mock('@/components/AdvancedTransactionSummary', () => ({
+  AdvancedTransactionSummary: () => <div>Transaction details</div>,
 }));
 
 vi.mock('@/walletconnect/handler', () => ({
@@ -206,6 +216,7 @@ beforeEach(() => {
   });
   host.fingerprint = 1;
   host.network = 'testnet';
+  host.getToken.mockResolvedValue({ token: null });
   host.walletError = null;
   host.offer = { maker: [], taker: [], partial: null };
   host.viewOffer.mockImplementation(async () => ({
@@ -302,6 +313,43 @@ describe('WalletConnectProvider requests', () => {
     expect(responses()).toEqual([
       { id: req.id, jsonrpc: '2.0', result: 'handled' },
     ]);
+  });
+
+  it("can't sign coin spends before showing what they do", async () => {
+    await renderProvider();
+    const isDisabled = async () =>
+      (
+        await screen.findByRole<HTMLButtonElement>('button', {
+          name: 'Approve',
+        })
+      ).disabled;
+
+    let show: (value: unknown) => void = () => undefined;
+    host.viewCoinSpends.mockReturnValueOnce(
+      new Promise((resolve) => {
+        show = resolve;
+      }),
+    );
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    expect(await isDisabled()).toBe(true);
+
+    await act(async () => show({ summary: {} }));
+    expect(screen.getByText('Transaction details')).toBeTruthy();
+    expect(await isDisabled()).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    host.viewCoinSpends.mockRejectedValueOnce(new Error('unreadable'));
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
+    expect(await isDisabled()).toBe(true);
   });
 
   it('ignores a rejection while an approval runs', async () => {
@@ -427,6 +475,54 @@ describe('WalletConnectProvider requests', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(responses()).toEqual([]);
+  });
+});
+
+describe('WalletConnectProvider create offer requests', () => {
+  const ISSUER = '07'.repeat(32);
+  const address = toAddress(ISSUER, 'txch');
+
+  beforeEach(() => {
+    const { sync } = useWalletState.getState();
+    useWalletState.setState({ sync: { ...sync, receive_address: address } });
+  });
+
+  async function requestOffer(assetId: string, hiddenPuzzleHash?: string) {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 100 }],
+        requestAssets: [{ assetId, amount: 5, hiddenPuzzleHash }],
+      }),
+    );
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    return button;
+  }
+
+  it.each([undefined, ISSUER])(
+    'shows and signs the terms of a revocable token, given %s',
+    async (given) => {
+      host.getToken.mockResolvedValue({
+        token: { revocation_address: address },
+      });
+      const button = await requestOffer('01'.repeat(32), given);
+      await screen.findByText(/These assets can be taken back at any time/);
+      expect(screen.getByText(address)).toBeTruthy();
+
+      fireEvent.click(button);
+      await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
+      expect(host.handleCommand.mock.calls[0][1]).toMatchObject({
+        requestAssets: [{ hiddenPuzzleHash: ISSUER }],
+      });
+    },
+  );
+
+  it("doesn't warn about a token that isn't revocable", async () => {
+    host.getToken.mockResolvedValue({ token: { revocation_address: null } });
+    await requestOffer('01'.repeat(32));
+    expect(screen.queryByText(/can be taken back/)).toBeNull();
   });
 });
 
@@ -730,6 +826,37 @@ describe('WalletConnectProvider fees', () => {
     requestAssets: [{ assetId: 'aa', amount: 50 }],
     fee: 10,
   };
+
+  it('keeps the fixed split fee and reviewed token terms when editing the offer fee', async () => {
+    const issuer = '07'.repeat(32);
+    const address = toAddress(issuer, 'txch');
+    const { sync } = useWalletState.getState();
+    useWalletState.setState({ sync: { ...sync, receive_address: address } });
+    host.getToken.mockResolvedValue({ token: { revocation_address: address } });
+    const asset = { assetId: '01'.repeat(32), amount: 50 };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        ...offer,
+        requestAssets: [asset],
+        preSplitFee: '5000000',
+      }),
+    );
+
+    await screen.findByText(/These assets can be taken back at any time/);
+    expect(screen.getByText(address)).toBeTruthy();
+    expect(screen.getByText(/Exact coins skip the split/)).toBeTruthy();
+    await editFee(EDITED_FEE);
+    expect(screen.getByText('0.000005 XCH')).toBeTruthy();
+    await approve();
+    expect(approvedParams()).toEqual({
+      ...offer,
+      requestAssets: [{ ...asset, hiddenPuzzleHash: issuer }],
+      preSplitFee: '5000000',
+      fee: EDITED_FEE_MOJOS,
+    });
+  });
 
   it.each([
     [0, '0 XCH'],

@@ -1,6 +1,11 @@
 import { i18n } from '@lingui/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatFiatPrice, formatTimestamp, normalizeAssetId } from './utils';
+import {
+  formatFiatPrice,
+  formatTimestamp,
+  isAddress,
+  normalizeAssetId,
+} from './utils';
 
 beforeEach(() => {
   vi.stubGlobal('navigator', { language: 'en-US' });
@@ -35,6 +40,16 @@ describe('formatFiatPrice', () => {
     expect(formatFiatPrice(1234.5, 'JPY')).toBe('¥1,235');
     expect(formatFiatPrice(0, 'JPY')).toBe('¥0');
     expect(formatFiatPrice(0.5, 'JPY')).toBe('¥0.50');
+  });
+});
+
+describe('isAddress', () => {
+  it('tells addresses apart from labels', () => {
+    const encoded = 'q'.repeat(58);
+    expect(isAddress(`xch1${encoded}`)).toBe(true);
+    expect(isAddress(`txch1${encoded}`)).toBe(true);
+    expect(isAddress('You')).toBe(false);
+    expect(isAddress(`New xch1${encoded} tokens`)).toBe(false);
   });
 });
 

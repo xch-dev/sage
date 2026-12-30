@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { sampleRequest } from '@/sandbox/agentRequests';
+import { toApprovalRequest } from '@/lib/agentPermissions';
 import {
   act,
   cleanup,
@@ -111,6 +113,26 @@ describe('text from the caller', () => {
   });
 });
 
+it('renders the sandbox agent signing request', () => {
+  const request = sampleRequest('signCoinSpends', {
+    name: 'Test',
+    fingerprint: 1,
+  });
+  show(toApprovalRequest(request.body));
+  expect(screen.getByText('Sign coin spends')).toBeTruthy();
+});
+
+it('shows the address that can take the requested token back', () => {
+  const { body } = sampleRequest('createOffer', {
+    name: 'Test',
+    fingerprint: 1,
+  });
+  if (body.kind !== 'createOffer') throw new Error('Expected an offer');
+  body.summary.requested[0].revocationAddress = 'txch1revoker';
+  show(toApprovalRequest(body));
+  expect(screen.getByText('txch1revoker')).toBeTruthy();
+});
+
 describe('the coin spends card', () => {
   type SignCoinSpends = Extract<Approval, { kind: 'signCoinSpends' }>;
   type Asset = NonNullable<
@@ -123,12 +145,16 @@ describe('the coin spends card', () => {
     precision: 12,
     kind: 'token',
     impersonatesXch: false,
+    isRevocable: false,
   };
   const output = {
     coinId: 'cc',
     address: 'txch1them',
     receiving: false,
     burning: false,
+    purpose: null,
+    clawback: null,
+    isRecoverable: false,
   };
   const spends = (summary: Partial<SignCoinSpends['summary']>) =>
     show({
@@ -139,6 +165,7 @@ describe('the coin spends card', () => {
         fee: '10000000',
         declaredFee: '10000000',
         inputs: [],
+        unguaranteedPayments: [],
         ...summary,
       },
     }).container.textContent;
@@ -167,6 +194,24 @@ describe('the coin spends card', () => {
     expect(text).not.toContain('Receiving');
   });
 
+  it('separates uncertain payments and marks outputs spent again', () => {
+    const text = spends({
+      inputs: [input, { ...input, coinId: 'cc', outputs: [] }],
+      unguaranteedPayments: [
+        {
+          ...input,
+          coinId: 'gift',
+          asset: { ...xch, assetId: 'ab', isRevocable: true },
+        },
+      ],
+    });
+    expect(text).toContain('Spent again');
+    expect(text).toContain('Not guaranteed');
+    expect(text).toContain('Asset IDab');
+    expect(text).toContain('You might not receive it');
+    expect(text).toContain('This token can be taken back');
+  });
+
   it('gives an asset posing as XCH no unit, and a warning', () => {
     const asset = {
       ...xch,
@@ -188,6 +233,7 @@ describe('the coin spends card', () => {
       precision: 1,
       kind: 'nft',
       impersonatesXch: false,
+      isRevocable: false,
     };
     const text = spends({ inputs: [{ ...input, asset, amount: '1' }] });
     expect(text).toContain('Input 1 · NFT “1000 XCH”');

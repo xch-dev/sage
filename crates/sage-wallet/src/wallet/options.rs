@@ -2,7 +2,7 @@ use std::mem;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{Delta, FungibleSpend},
+    driver::{ArbitrageSide, Delta, FungibleSpend},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     utils::CoinSelectionError,
@@ -11,7 +11,7 @@ use indexmap::IndexSet;
 use sage_database::CoinKind;
 
 use crate::{
-    WalletError,
+    WalletError, receive_actions,
     wallet::memos::{Hint, calculate_memos},
 };
 
@@ -52,6 +52,25 @@ impl OptionExercise {
         for &cat in &self.settlement_cats {
             spends.add(cat);
         }
+    }
+
+    /// What the settlement coins hold, including the melted options if that's XCH as well.
+    fn received(&self) -> ArbitrageSide {
+        let mut received = ArbitrageSide::default();
+
+        for coin in &self.settlement_coins {
+            received.xch += u128::from(coin.amount);
+        }
+
+        if !self.settlement_coins.is_empty() {
+            received.xch += u128::from(OPTION_AMOUNT) * self.options.len() as u128;
+        }
+
+        for cat in &self.settlement_cats {
+            *received.cats.entry(cat.info.asset_id).or_default() += u128::from(cat.coin.amount);
+        }
+
+        received
     }
 }
 
@@ -167,11 +186,14 @@ impl Wallet {
 
         let exercise = self.prepare_exercise(&mut ctx, option_ids).await?;
 
-        let actions = exercise.actions(fee);
+        let mut actions = exercise.actions(fee);
 
         let mut spends = self.prepare_spends(&mut ctx, vec![], &actions).await?;
 
         exercise.add_settlements(&mut spends);
+
+        let receive = receive_actions(&mut ctx, &spends, &actions, &exercise.received())?;
+        actions.extend(receive);
 
         let deltas = spends.apply(&mut ctx, &actions)?;
         self.complete_spends(&mut ctx, &deltas, spends).await?;
@@ -228,15 +250,33 @@ impl Wallet {
         self.select_spends(&mut ctx, &mut spends, &[Action::fee(fee)])
             .await?;
 
-        let mut deltas = spends.apply(&mut ctx, &exercise.actions(fee))?;
+        // What's received in the strike asset is spent again below, so that can still pay the fee.
+        let received_fee = if exercise.strike_ids.contains(&Id::Xch) {
+            0
+        } else {
+            fee
+        };
+        let receive = receive_actions(
+            &mut ctx,
+            &spends,
+            &exercise.actions(received_fee),
+            &exercise.received(),
+        )?;
+        let actions = [exercise.actions(fee), receive].concat();
 
-        // The strike payments are spent as part of the transaction, rather than being received
-        for coin in mem::take(&mut spends.outputs.xch) {
-            *deltas.update(Id::Xch) += Delta::new(coin.amount, 0);
-            spends.xch.items.push(FungibleSpend::new(coin, true));
-        }
+        let mut deltas = spends.apply(&mut ctx, &actions)?;
 
-        for (id, cats) in mem::take(&mut spends.outputs.cats) {
+        // The strike payments are spent as part of the transaction, rather than being received.
+        for &id in &exercise.strike_ids {
+            if id == Id::Xch {
+                for coin in mem::take(&mut spends.outputs.xch) {
+                    *deltas.update(id) += Delta::new(coin.amount, 0);
+                    spends.xch.items.push(FungibleSpend::new(coin, true));
+                }
+                continue;
+            }
+
+            let cats = spends.outputs.cats.shift_remove(&id).unwrap_or_default();
             let cat_spends = spends.cats.entry(id).or_default();
 
             for cat in cats {

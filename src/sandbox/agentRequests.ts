@@ -17,6 +17,7 @@ const OFFERED_XCH = {
   ticker: 'TXCH',
   precision: 12,
   precisionKnown: true,
+  revocationAddress: null,
   impersonatesXch: false,
   amount: '1000000000000',
   royalty: '0',
@@ -37,6 +38,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
     ticker: 'TXCH',
     precision: 12,
     kind: 'token',
+    isRevocable: false,
     impersonatesXch: false,
   } as const;
 
@@ -91,6 +93,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
         summary: {
           fee: '10000000',
           declaredFee: '10000000',
+          unguaranteedPayments: [],
           inputs: [
             {
               coinId: `0x${'1b'.repeat(32)}`,
@@ -104,6 +107,9 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
                   address: ADDRESS,
                   receiving: true,
                   burning: false,
+                  purpose: null,
+                  clawback: null,
+                  isRecoverable: false,
                 },
               ],
             },

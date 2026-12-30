@@ -24,6 +24,12 @@ pub enum SyncEvent {
     },
     PuzzleBatchSynced,
     CatInfo,
+    /// Coins of a token weren't kept, since they can be taken back and conflict with its others.
+    RevocableTokenIgnored {
+        asset_id: Bytes32,
+        /// Whether they're the ones that the wallet had, instead of the one that it received.
+        was_held: bool,
+    },
     DidInfo,
     NftData,
     WalletChanged {

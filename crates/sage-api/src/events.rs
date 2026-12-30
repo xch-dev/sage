@@ -17,6 +17,10 @@ pub enum SyncEvent {
     },
     PuzzleBatchSynced,
     CatInfo,
+    RevocableTokenIgnored {
+        asset_id: String,
+        was_held: bool,
+    },
     DidInfo,
     NftData,
 }

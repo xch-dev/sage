@@ -211,7 +211,7 @@ export function TokenCard({
                   <Trans>Revocable CAT</Trans>
                 </AlertTitle>
                 <AlertDescription>
-                  <Trans>This asset can be revoked by its issuer.</Trans>{' '}
+                  <Trans>This token can be taken back at any time.</Trans>{' '}
                   <a
                     href='https://github.com/Chia-Network/chips/blob/3a8460141f0935f8be103500171805439d7063fd/CHIPs/chip-0038.md'
                     target='_blank'

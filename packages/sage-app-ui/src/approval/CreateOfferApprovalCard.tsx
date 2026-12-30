@@ -73,6 +73,16 @@ export function AssetList({
                 {assetName(asset)}
               </div>
             </div>
+            {asset.revocationAddress ? (
+              <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground'>
+                This token can be taken back at any time, even after you receive
+                it. Usually only the issuer can do that, but check that you
+                trust whoever has this address:
+                <div className='mt-1 break-all font-mono'>
+                  {asset.revocationAddress}
+                </div>
+              </div>
+            ) : null}
             {asset.impersonatesXch ? (
               <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
                 This is not XCH. It is {asset.kind === 'option' ? 'an' : 'a'}{' '}

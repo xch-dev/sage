@@ -401,20 +401,33 @@ fn assert_changed_handle_rejected<T>(handle: &str, submitted: Result<T>) {
     assert!(reason.contains("Create the transaction again"), "{reason}");
 }
 
+/// Independent builds have different version remarks even with expiry disabled.
+/// Replay another review of the exact spends already registered by the endpoint.
+pub(super) async fn review_same_draft(app: &TestApp, recipients: &[(&str, Bytes32)]) -> Result<()> {
+    let wallet = app.sage.read().await.wallet()?;
+    let pool = wallet_pool(app, wallet.fingerprint).await?;
+    let keys: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT DISTINCT spend_key FROM pending_handle_sends")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(keys.len(), 1);
+    let key = Bytes32::try_from(keys[0].as_slice())?;
+    wallet.db.save_pending_handle_sends(key, recipients).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_identical_handle_drafts_preserve_the_change_warning() -> Result<()> {
-    check_matching_drafts("@bob").await
+    check_matching_drafts(&[("bob", puzzle_hash(1))]).await
 }
 
 #[tokio::test]
 async fn test_address_draft_matching_a_handle_preserves_the_warning() -> Result<()> {
-    check_matching_drafts(&address(1)).await
+    check_matching_drafts(&[]).await
 }
 
-async fn check_matching_drafts(recipient: &str) -> Result<()> {
+async fn check_matching_drafts(recipients: &[(&str, Bytes32)]) -> Result<()> {
     let (mut app, fingerprint, other) = two_wallets().await?;
-    app.set_transaction_expiration(SetTransactionExpiration { seconds: 0 })
-        .await?;
     let changed = |row: &mut XchandleRow| {
         row.previous_resolved_launcher_id = Some(Bytes32::default());
         row.previous_resolved_puzzle_hash = Some(puzzle_hash(3));
@@ -425,29 +438,22 @@ async fn check_matching_drafts(recipient: &str) -> Result<()> {
         .send_xch(send("@alice", vec![confirm("alice", address(1))], false))
         .await?;
     switch_away_and_back(&mut app, fingerprint, other).await?;
-    let second = app.send_xch(send(recipient, vec![], false)).await?;
-    assert_eq!(
-        serde_json::to_value(&first.coin_spends)?,
-        serde_json::to_value(&second.coin_spends)?
-    );
+    review_same_draft(&app, recipients).await?;
 
     // The first draft must still be checked, even though we cannot tell
     // which of these two payments the user meant to approve.
     store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
     assert_changed_handle_rejected(
         "alice",
-        app.sign_coin_spends(sign_draft(&second, true)).await,
+        app.sign_coin_spends(sign_draft(&first, true)).await,
     );
     store_handle(&app, "alice", puzzle_hash(1), changed).await?;
-    if recipient == "@bob" {
+    if !recipients.is_empty() {
         store_handle(&app, "bob", puzzle_hash(2), |_| {}).await?;
-        assert_changed_handle_rejected(
-            "bob",
-            app.sign_coin_spends(sign_draft(&second, true)).await,
-        );
+        assert_changed_handle_rejected("bob", app.sign_coin_spends(sign_draft(&first, true)).await);
         store_handle(&app, "bob", puzzle_hash(1), |_| {}).await?;
     }
-    app.sign_coin_spends(sign_draft(&second, true)).await?;
+    app.sign_coin_spends(sign_draft(&first, true)).await?;
     let alice = stored_handle(&app, "alice").await?;
     assert_eq!(alice.last_sent_puzzle_hash, None);
     assert_eq!(alice.previous_resolved_puzzle_hash, Some(puzzle_hash(3)));
@@ -461,7 +467,7 @@ async fn check_matching_drafts(recipient: &str) -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_auto_submit_clears_a_matching_draft() -> Result<()> {
+async fn test_auto_submit_keeps_an_independently_versioned_draft() -> Result<()> {
     let app = funded_app().await?;
     app.set_transaction_expiration(SetTransactionExpiration { seconds: 0 })
         .await?;
@@ -474,13 +480,13 @@ async fn test_auto_submit_clears_a_matching_draft() -> Result<()> {
         .send_xch(send("@alice", vec![confirm("alice", address(1))], false))
         .await?;
     let queued = app.send_xch(send(&address(1), vec![], true)).await?;
-    assert_eq!(
+    assert_ne!(
         serde_json::to_value(&draft.coin_spends)?,
         serde_json::to_value(&queued.coin_spends)?
     );
     let fingerprint = app.sage.read().await.wallet()?.fingerprint;
     let pool = wallet_pool(&app, fingerprint).await?;
-    assert_eq!(pending_handle_count(&pool).await?, 0);
+    assert_eq!(pending_handle_count(&pool).await?, 1);
     let alice = stored_handle(&app, "alice").await?;
     assert_eq!(alice.last_sent_puzzle_hash, None);
     assert_eq!(alice.previous_resolved_puzzle_hash, Some(puzzle_hash(3)));
@@ -761,6 +767,7 @@ async fn test_offer_with_pending_handle_transfer() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             requested_assets: vec![OfferAmount {
                 asset_id: None,
                 hidden_puzzle_hash: None,
@@ -858,6 +865,7 @@ async fn test_offer_nft_named_like_a_handle_is_not_a_claim() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             requested_assets: vec![OfferAmount {
                 asset_id: None,
                 hidden_puzzle_hash: None,

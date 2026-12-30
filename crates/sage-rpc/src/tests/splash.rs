@@ -92,6 +92,7 @@ async fn answer(
 
 fn make_offer(requested_assets: Vec<OfferAmount>) -> MakeOffer {
     MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets,
         offered_assets: vec![xch(300)],

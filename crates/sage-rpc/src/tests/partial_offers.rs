@@ -156,6 +156,7 @@ async fn setup(app: &mut TestApp) -> Result<(u32, u32, String)> {
 
 fn partial_offer_request(cat_id: &str) -> MakePartialOffer {
     MakePartialOffer {
+        require_explicit_terms: false,
         offered_asset: amount(None, 600),
         requested_asset: amount(Some(cat_id), 300),
         min_requested_amount: Some(Amount::u64(10)),
@@ -907,6 +908,7 @@ async fn test_partial_offer_with_nothing_to_fill_is_not_submitted_to_splash() ->
     // Each fill must pay more than half, so nothing can be filled after the first.
     let response = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: amount(None, 600),
             requested_asset: amount(Some(&cat_id), 300),
             min_requested_amount: Some(Amount::u64(200)),
@@ -952,6 +954,7 @@ async fn test_partial_offer_view_adds_up_its_fills() -> Result<()> {
     // only release 1 mojo.
     let response = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: amount(None, 3),
             requested_asset: amount(Some(&cat_id), 10),
             min_requested_amount: None,
@@ -1199,6 +1202,7 @@ async fn test_partial_offer_rejects_the_reserved_asset_id() -> Result<()> {
     ] {
         let error = app
             .make_partial_offer(MakePartialOffer {
+                require_explicit_terms: false,
                 offered_asset: offered,
                 requested_asset: requested,
                 min_requested_amount: None,
@@ -1238,6 +1242,7 @@ async fn test_partial_offer_for_another_variant_of_a_held_cat_is_not_taken() -> 
 
     let response = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: amount(None, 600),
             requested_asset: OfferAmount {
                 asset_id: Some(cat_id.clone()),
@@ -1296,6 +1301,7 @@ async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
 
     let response = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: amount(None, 600),
             requested_asset: amount(Some(&cat_id), 300),
             min_requested_amount: Some(Amount::u64(10)),

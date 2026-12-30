@@ -4,9 +4,11 @@ use std::{
 };
 
 use async_trait::async_trait;
+use chia_wallet_sdk::utils::Address;
 use sage::{Error as SageError, MakeOfferRoyalties};
 use sage_api::{
-    Amount, ErrorKind, GetNft, GetOption, GetToken, MakeOffer, MakeOfferResponse, OfferAmount,
+    Amount, ErrorKind, GetNetwork, GetNft, GetOption, GetToken, MakeOffer, MakeOfferResponse,
+    OfferAmount,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -162,6 +164,9 @@ pub struct WalletCreateOfferApprovalAsset {
     pub royalty: String,
     /// `amount` plus `royalty`: what the offer spends of this asset, in mojos.
     pub total: String,
+    /// Who can take a requested CAT back at any time, if it's revocable. This comes from the
+    /// wallet, since apps can't choose it.
+    pub revocation_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -364,8 +369,7 @@ fn offer_amounts(legs: &[ValidatedLeg]) -> Vec<OfferAmount> {
     legs.iter()
         .map(|leg| OfferAmount {
             asset_id: leg.asset_id.clone(),
-            // Never taken from the app: make_offer looks up a requested CAT's
-            // hidden puzzle hash itself when this is None.
+            // Only the wallet can supply this, when completing the call.
             hidden_puzzle_hash: None,
             amount: Amount::Number(leg.amount),
         })
@@ -375,6 +379,7 @@ fn offer_amounts(legs: &[ValidatedLeg]) -> Vec<OfferAmount> {
 impl ValidatedOffer {
     fn to_request(&self) -> MakeOffer {
         MakeOffer {
+            require_explicit_terms: true,
             requested_assets: offer_amounts(&self.requested),
             offered_assets: offer_amounts(&self.offered),
             fee: Amount::Number(self.fee),
@@ -445,8 +450,27 @@ pub(crate) async fn create_offer_approval(
     }
 
     let mut requested = Vec::with_capacity(offer.requested_assets.len());
-    for leg in approval_legs(&offer.requested_assets, "requestAssets")? {
-        requested.push(approval_asset(gate, leg, 0).await?);
+    for (leg, amount) in approval_legs(&offer.requested_assets, "requestAssets")?
+        .into_iter()
+        .zip(&offer.requested_assets)
+    {
+        let mut asset = approval_asset(gate, leg, 0).await?;
+        if let Some(hash) = &amount.hidden_puzzle_hash {
+            let mut bytes = [0; 32];
+            hex::decode_to_slice(hash, &mut bytes)
+                .map_err(|err| MethodError::internal_error(err.to_string()))?;
+            let network = gate
+                .lookups()
+                .get_network(GetNetwork {})
+                .await
+                .map_err(|err| MethodError::internal_error(err.to_string()))?;
+            asset.revocation_address = Some(
+                Address::new(bytes.into(), network.network.prefix())
+                    .encode()
+                    .map_err(|err| MethodError::internal_error(err.to_string()))?,
+            );
+        }
+        requested.push(asset);
     }
 
     Ok(WalletApprovalBody::CreateOffer {
@@ -547,6 +571,7 @@ pub(super) fn approval_asset_from_labels(
         amount: leg.amount.to_string(),
         royalty: royalty.to_string(),
         total: total.to_string(),
+        revocation_address: None,
     })
 }
 
@@ -633,10 +658,34 @@ impl WalletCallMethod for WalletCreateOffer {
     /// Prices the royalties. Requesting a royalty NFT makes the offer pay its royalty, so the user
     /// has to see and approve them.
     async fn complete(&self, gate: &Gate, call: WalletCall) -> Result<WalletCall, CallError> {
-        let WalletCall::CreateOffer { offer, .. } = call else {
+        let WalletCall::CreateOffer { mut offer, .. } = call else {
             return Ok(call);
         };
         validate_expiry(offer.expires_at_second, now_seconds())?;
+        // The gate binds approval to this exact offer, including an explicit absence of
+        // revocation terms. Don't let the spend pick up a revoker learned while waiting.
+        for leg in &mut offer.requested_assets {
+            if asset_kind(leg.asset_id.as_deref(), "requestAssets")?
+                != WalletCreateOfferApprovalAssetKind::Cat
+            {
+                continue;
+            }
+            let token = gate
+                .lookups()
+                .get_token(GetToken {
+                    asset_id: leg.asset_id.clone(),
+                })
+                .await
+                .map_err(|err| MethodError::internal_error(err.to_string()))?
+                .token;
+            leg.hidden_puzzle_hash = token
+                .and_then(|token| token.revocation_address)
+                .map(|address| {
+                    Address::decode(&address).map(|address| hex::encode(address.puzzle_hash))
+                })
+                .transpose()
+                .map_err(|err| MethodError::internal_error(err.to_string()))?;
+        }
         let royalties = gate
             .lookups()
             .make_offer_royalties(offer.clone())

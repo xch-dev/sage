@@ -310,12 +310,12 @@ gate_requests! {
     MakeOffer {
         receive_address: recipients, confirmed_handles: confirmations;
         requested_assets offered_assets fee expires_at_second auto_import coin_ids
-        pre_split_fee pre_split_fee_per_cost
+        pre_split_fee pre_split_fee_per_cost require_explicit_terms
     }
     MakePartialOffer {
         ;
         offered_asset requested_asset min_requested_amount required_fee expires_at_second
-        fee fee_per_cost coin_ids
+        fee fee_per_cost coin_ids require_explicit_terms
     }
     TakeOffer { auto_submit: submits; offer amount fee fee_per_cost }
     CombineOffers { ; offers }

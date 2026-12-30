@@ -42,6 +42,7 @@ pub struct NftCoinInfo {
     pub data_hash: Option<Bytes32>,
     pub metadata_hash: Option<Bytes32>,
     pub license_hash: Option<Bytes32>,
+    /// These can be any number, so the database stores their bits as signed ones.
     pub edition_number: Option<u64>,
     pub edition_total: Option<u64>,
     pub display_name: Option<String>,
@@ -140,8 +141,8 @@ impl Database {
                     data_hash: row.data_hash.convert()?,
                     metadata_hash: row.metadata_hash.convert()?,
                     license_hash: row.license_hash.convert()?,
-                    edition_number: row.edition_number.convert()?,
-                    edition_total: row.edition_total.convert()?,
+                    edition_number: row.edition_number.map(i64::cast_unsigned),
+                    edition_total: row.edition_total.map(i64::cast_unsigned),
                     display_name: row.display_name,
                 },
                 coin_row: CoinRow {
@@ -299,8 +300,12 @@ impl Database {
                         data_hash: row.get::<Option<Vec<u8>>, _>("data_hash").convert()?,
                         metadata_hash: row.get::<Option<Vec<u8>>, _>("metadata_hash").convert()?,
                         license_hash: row.get::<Option<Vec<u8>>, _>("license_hash").convert()?,
-                        edition_number: row.get::<Option<i64>, _>("edition_number").convert()?,
-                        edition_total: row.get::<Option<i64>, _>("edition_total").convert()?,
+                        edition_number: row
+                            .get::<Option<i64>, _>("edition_number")
+                            .map(i64::cast_unsigned),
+                        edition_total: row
+                            .get::<Option<i64>, _>("edition_total")
+                            .map(i64::cast_unsigned),
                         display_name: row.get::<Option<String>, _>("display_name"),
                     },
                     coin_row: CoinRow {
@@ -413,12 +418,8 @@ impl DatabaseTx<'_> {
         let data_hash = coin_info.data_hash.as_deref();
         let metadata_hash = coin_info.metadata_hash.as_deref();
         let license_hash = coin_info.license_hash.as_deref();
-        let edition_number: Option<i64> = coin_info
-            .edition_number
-            .map(TryInto::try_into)
-            .transpose()?;
-        let edition_total: Option<i64> =
-            coin_info.edition_total.map(TryInto::try_into).transpose()?;
+        let edition_number = coin_info.edition_number.map(u64::cast_signed);
+        let edition_total = coin_info.edition_total.map(u64::cast_signed);
         let metadata_updater_kind = coin_info.metadata_updater_kind() as i64;
 
         query!(
@@ -464,12 +465,8 @@ impl DatabaseTx<'_> {
         let data_hash = coin_info.data_hash.as_deref();
         let metadata_hash = coin_info.metadata_hash.as_deref();
         let license_hash = coin_info.license_hash.as_deref();
-        let edition_number: Option<i64> = coin_info
-            .edition_number
-            .map(TryInto::try_into)
-            .transpose()?;
-        let edition_total: Option<i64> =
-            coin_info.edition_total.map(TryInto::try_into).transpose()?;
+        let edition_number = coin_info.edition_number.map(u64::cast_signed);
+        let edition_total = coin_info.edition_total.map(u64::cast_signed);
         let metadata_updater_kind = coin_info.metadata_updater_kind() as i64;
 
         query!(
@@ -532,16 +529,14 @@ impl DatabaseTx<'_> {
                 ParsedNftMetadata::parse_program(&row.metadata.into(), NftUpdaterKind::Any);
 
             let display_name = metadata.as_ref().and_then(|m| m.display_name.clone());
-            let edition_number: Option<i64> = metadata
+            let edition_number = metadata
                 .as_ref()
                 .and_then(|m| m.edition_number)
-                .map(TryInto::try_into)
-                .transpose()?;
-            let edition_total: Option<i64> = metadata
+                .map(u64::cast_signed);
+            let edition_total = metadata
                 .as_ref()
                 .and_then(|m| m.edition_total)
-                .map(TryInto::try_into)
-                .transpose()?;
+                .map(u64::cast_signed);
 
             query!(
                 "UPDATE nfts SET display_name = ?, edition_number = ?, edition_total = ? WHERE id = ?",

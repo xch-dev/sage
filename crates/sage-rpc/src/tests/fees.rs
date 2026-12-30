@@ -209,6 +209,7 @@ async fn fee_must_fit_in_balance() -> Result<()> {
 async fn make_offer(app: &mut TestApp, maker_fee: u64) -> Result<String> {
     Ok(app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(100)],
             offered_assets: vec![xch(300)],
@@ -355,6 +356,7 @@ async fn pre_split_transaction_is_priced() -> Result<()> {
 
     let response = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(1)],
             offered_assets: vec![xch(300)],

@@ -77,6 +77,7 @@ async function makeOfferRequest(preSplitFee: string | null) {
 describe('useOfferProcessor', () => {
   it("prices an automatic split fee at its tier's rate", async () => {
     const request = await makeOfferRequest('auto:standard');
+    expect(request.require_explicit_terms).toBe(true);
     expect(request.pre_split_fee).toBe('0');
     expect(request.pre_split_fee_per_cost).toBe(8);
     // The offer's own fee is always an amount.
@@ -144,6 +145,7 @@ describe('useOfferProcessor', () => {
 
       expect(bindings.makeOffer).not.toHaveBeenCalled();
       expect(bindings.makePartialOffer).toHaveBeenCalledWith({
+        require_explicit_terms: true,
         offered_asset: { asset_id: null, amount: '1000000000000' },
         requested_asset: { asset_id: 'aa', amount: '2000' },
         min_requested_amount: '500',
@@ -155,6 +157,28 @@ describe('useOfferProcessor', () => {
       expect(created).toEqual([
         { offer: 'partial1', offerId: 'id', isPending: true },
       ]);
+    });
+
+    it('keeps an explicitly reviewed hash for both offer types', async () => {
+      const hash = '07'.repeat(32);
+      for (const partial of [false, true]) {
+        await process({
+          ...partialState,
+          partial,
+          requested: {
+            ...partialState.requested,
+            tokens: [{ asset_id: 'aa', amount: '2', hidden_puzzle_hash: hash }],
+          },
+        });
+      }
+      expect(
+        bindings.makeOffer.mock.calls[0][0].requested_assets[0]
+          .hidden_puzzle_hash,
+      ).toBe(hash);
+      expect(
+        bindings.makePartialOffer.mock.calls[0][0].requested_asset
+          .hidden_puzzle_hash,
+      ).toBe(hash);
     });
 
     it('sends the taker fee in mojos', async () => {

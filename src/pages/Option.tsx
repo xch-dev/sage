@@ -4,6 +4,7 @@ import { AssetCoin } from '@/components/AssetCoin';
 import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { LabeledItem } from '@/components/LabeledItem';
+import { RevocableWarning } from '@/components/RevocableWarning';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useNetwork } from '@/hooks/useNetwork';
@@ -193,6 +194,9 @@ export default function Option() {
                     amount={option.underlying_amount}
                     coinId={option.coin_id}
                   />
+                  {option.underlying_asset.revocation_address && (
+                    <RevocableWarning className='mt-2' />
+                  )}
                 </LabeledItem>
 
                 <LabeledItem label={t`Strike Asset`} content={null}>

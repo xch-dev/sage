@@ -1,10 +1,11 @@
 use chia_wallet_sdk::{
-    driver::{FeeAction, PartialOfferBundle, TransferNftById},
+    chia::puzzle_types::offer::{NotarizedPayment, Payment},
+    driver::{ArbitrageSide, Deltas, FeeAction, PartialOfferBundle, TransferNftById, coin_amount},
     prelude::*,
 };
 use itertools::Itertools;
 
-use crate::{Wallet, WalletError};
+use crate::{Wallet, WalletError, check_usual_conditions};
 
 #[derive(Debug)]
 pub struct TakenOffer {
@@ -57,6 +58,7 @@ impl Wallet {
     ) -> Result<TakenOffer, WalletError> {
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_usual_conditions(&spend_bundle.coin_spends)?;
         check_aggregate_payment(&offer)?;
 
         self.take_parsed_offer(ctx, offer, vec![Action::fee(fee)])
@@ -93,6 +95,8 @@ impl Wallet {
         offer: Offer,
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
+        let arbitrage = offer.arbitrage();
+
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // Make payments
@@ -117,6 +121,9 @@ impl Wallet {
             .collect_vec();
         self.select_spends_excluding(&mut ctx, &mut spends, &actions, &offer_input_coin_ids)
             .await?;
+
+        let receive = receive_actions(&mut ctx, &spends, &actions, &arbitrage.requested)?;
+        actions.extend(receive);
 
         // Reset DIDs, and have each requested NFT reveal the trade prices that match the royalties
         // its buyer already paid. Like the offered side, this comes from what the maker committed
@@ -153,4 +160,69 @@ impl Wallet {
             spend_bundle: SpendBundle::new(ctx.take(), Signature::default()),
         })
     }
+}
+
+/// Receives what the settlement coins give with payments that only this transaction asks for, since
+/// the nonce is made from the wallet's own coins.
+pub(crate) fn receive_actions(
+    ctx: &mut SpendContext,
+    spends: &Spends,
+    actions: &[Action],
+    received: &ArbitrageSide,
+) -> Result<Vec<Action>, WalletError> {
+    let coin_ids = spends.non_settlement_coin_ids();
+
+    if coin_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let puzzle_hash = spends.change_puzzle_hash;
+    let hint = ctx.hint(puzzle_hash)?;
+    let mut payments = Vec::new();
+
+    for &launcher_id in &received.nfts {
+        let id = Id::Existing(launcher_id);
+        let nft = spends
+            .nfts
+            .get(&id)
+            .ok_or(WalletError::MissingNft(launcher_id))?;
+        payments.push((id, nft.last()?.asset.coin.amount, hint));
+    }
+
+    for &launcher_id in &received.options {
+        let id = Id::Existing(launcher_id);
+        let option = spends
+            .options
+            .get(&id)
+            .ok_or(WalletError::MissingOption(launcher_id))?;
+        payments.push((id, option.last()?.asset.coin.amount, hint));
+    }
+
+    // Some of it might be used up, such as for the fee.
+    let deltas = Deltas::from_actions(actions);
+    let left_over = |id: Id, selected: u128, amount: u128| {
+        let delta = deltas.get(&id).copied().unwrap_or_default();
+        coin_amount(amount.min((selected + delta.input).saturating_sub(delta.output)))
+    };
+
+    for (&asset_id, &amount) in &received.cats {
+        let id = Id::Existing(asset_id);
+        if let Some(cats) = spends.cats.get(&id) {
+            payments.push((id, left_over(id, cats.selected_amount(), amount)?, hint));
+        }
+    }
+
+    let xch = left_over(Id::Xch, spends.xch.selected_amount(), received.xch)?;
+    payments.push((Id::Xch, xch, Memos::None));
+
+    let nonce = Offer::nonce(coin_ids);
+
+    Ok(payments
+        .into_iter()
+        .filter(|&(_, amount, _)| amount > 0)
+        .map(|(id, amount, memos)| {
+            let payment = Payment::new(puzzle_hash, amount, memos);
+            Action::settle(id, NotarizedPayment::new(nonce, vec![payment]))
+        })
+        .collect())
 }

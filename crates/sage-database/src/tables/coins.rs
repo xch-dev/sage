@@ -316,8 +316,8 @@ impl Database {
             SELECT
                 underlying_assets.kind, underlying_assets.id
             FROM coins
-            INNER JOIN p2_options ON p2_options.p2_puzzle_id = coins.p2_puzzle_id
-            INNER JOIN assets AS option_assets ON option_assets.id = p2_options.option_asset_id
+            INNER JOIN options ON options.underlying_coin_id = coins.id
+            INNER JOIN assets AS option_assets ON option_assets.id = options.asset_id
             INNER JOIN assets AS underlying_assets ON underlying_assets.id = coins.asset_id
             WHERE option_assets.hash = ?
             ",
@@ -1209,7 +1209,7 @@ async fn did_coin(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1277,7 +1277,7 @@ async fn option_coin(
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS 'underlying_coin_hash!',
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
@@ -1348,7 +1348,7 @@ async fn did(conn: impl SqliteExecutor<'_>, launcher_id: Bytes32) -> Result<Opti
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1394,7 +1394,7 @@ async fn spendable_did(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1508,7 +1508,7 @@ async fn option(
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS 'underlying_coin_hash!',
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
@@ -1555,7 +1555,7 @@ async fn spendable_option(
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS 'underlying_coin_hash!',
             underlying_delegated_puzzle_hash
         FROM spendable_coins
         INNER JOIN options ON options.asset_id = spendable_coins.asset_id

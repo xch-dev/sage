@@ -6,12 +6,24 @@
       {
         "name": "data",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "resized_images",
+            "name": "data"
+          }
+        }
       },
       {
         "name": "mime_type",
         "ordinal": 1,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "files",
+            "name": "mime_type"
+          }
+        }
       }
     ],
     "parameters": {

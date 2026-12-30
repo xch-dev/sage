@@ -22,6 +22,11 @@ pub struct TransactionSummary {
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub cost: Option<u64>,
     pub inputs: Vec<TransactionInput>,
+    /// The spends that seem to pay this wallet in a transaction that was made elsewhere, although
+    /// the wallet's signature doesn't insist on it. These payments could be left out afterwards, so
+    /// they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
+    #[serde(default)]
+    pub unguaranteed_payments: Vec<TransactionInput>,
     /// The handle recipients of the transaction, and the verified addresses they were
     /// resolved to
     #[serde(default)]
@@ -78,4 +83,39 @@ pub struct TransactionOutput {
     pub address: String,
     pub receiving: bool,
     pub burning: bool,
+    /// What the coin is for, if it isn't simply sent to the address
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub purpose: Option<OutputPurpose>,
+    /// Who can still take the coin back, if it's somebody other than this wallet. In that case, the
+    /// address is the coin's own, since nobody has received it yet
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub clawback: Option<OutputClawback>,
+    /// Whether it's a profile that others are able to recover, which would give them everything it
+    /// holds as well
+    #[serde(default)]
+    pub is_recoverable: bool,
+}
+
+/// What a coin is for that a transaction creates, if it isn't simply sent to somebody
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum OutputPurpose {
+    /// It's offered in a trade, or goes through a coin that others can spend differently. Whoever
+    /// completes that decides where it goes, even if the transaction already has an address for it
+    Trade,
+}
+
+/// A coin that its sender can take back until it's claimed
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct OutputClawback {
+    /// Who can take it back
+    pub sender_address: String,
+    /// Who it's meant for
+    pub receiver_address: String,
 }

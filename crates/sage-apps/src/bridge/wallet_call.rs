@@ -1074,6 +1074,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_requested_cat_keeps_the_terms_shown_for_approval() {
+        let bridge = Bridge::new(&[]).await;
+        bridge.grant("wallet.createOffer");
+        let params = json!({
+            "offerAssets": [{ "amount": 1000 }],
+            "requestAssets": [{ "assetId": "ab".repeat(32), "amount": 50 }]
+        });
+        let pending = bridge.ask("wallet.createOffer", &params).await;
+        let Some(WalletCall::CreateOffer { offer, .. }) = &pending.data.call else {
+            panic!("not an offer");
+        };
+        assert!(offer.require_explicit_terms);
+        assert_eq!(offer.requested_assets[0].hidden_puzzle_hash, None);
+        let hidden = [7; 32].into();
+        let wallet = bridge.state.read().await.wallet().unwrap();
+        let mut token = wallet.db.asset(Default::default()).await.unwrap().unwrap();
+        token.hash = [0xab; 32].into();
+        token.name = None;
+        token.ticker = None;
+        token.hidden_puzzle_hash = Some(hidden);
+        wallet.db.insert_asset(token).await.unwrap();
+        let error = bridge.approve(pending, None).await.unwrap_err();
+        assert!(
+            error.message.contains("revocation terms"),
+            "{}",
+            error.message
+        );
+
+        let pending = bridge.ask("wallet.createOffer", &params).await;
+        let Some(WalletCall::CreateOffer { offer, .. }) = &pending.data.call else {
+            panic!("not an offer");
+        };
+        let RustBridgeApprovalBody::CreateOffer { summary } = &pending.data.approval.body else {
+            panic!("wrong dialog");
+        };
+        let address = summary.requested[0].revocation_address.clone().unwrap();
+        let shown = bridge.state.read().await.parse_address(address).unwrap();
+        assert_eq!(shown, hidden);
+        assert_eq!(
+            offer.requested_assets[0].hidden_puzzle_hash,
+            Some(hex::encode(shown))
+        );
+    }
+
+    #[tokio::test]
     async fn the_royalties_shown_are_the_ones_enforced() {
         let bridge = Bridge::new(&[]).await;
         bridge.grant("wallet.createOffer");

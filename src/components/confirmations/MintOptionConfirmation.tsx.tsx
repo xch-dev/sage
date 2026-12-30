@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AssetIcon } from '../AssetIcon';
 import { NumberFormat } from '../NumberFormat';
+import { RevocableWarning } from '../RevocableWarning';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -136,6 +137,9 @@ export function MintOptionConfirmation({
               </div>
             </div>
           </div>
+          {strikeAsset.revocation_address && (
+            <RevocableWarning className='mt-2' />
+          )}
         </ConfirmationCard>
       )}
 

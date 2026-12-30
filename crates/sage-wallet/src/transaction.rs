@@ -1,4 +1,7 @@
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{
+    clvm_utils::{TreeCache, tree_hash_cached},
+    prelude::*,
+};
 
 use crate::{ChildKind, CoinKind, WalletError};
 
@@ -25,6 +28,9 @@ pub struct TransactionInput {
 pub struct TransactionOutput {
     pub coin: Coin,
     pub kind: ChildKind,
+    /// Whether another transaction could count on the same payment, so it isn't certain who it's
+    /// for.
+    pub is_shared: bool,
 }
 
 impl Transaction {
@@ -66,6 +72,7 @@ impl Transaction {
                                 &coin_spend.solution,
                                 child_coin,
                             )?,
+                            is_shared: false,
                         });
                     }
                     Condition::ReserveFee(cond) => {
@@ -117,8 +124,72 @@ pub(crate) fn run_conditions(
     Ok(conditions)
 }
 
+/// Makes sure that the conditions of a transaction are known, and written the usual way. That way,
+/// they mean the same to nodes as they do to Sage.
+pub fn check_usual_conditions(coin_spends: &[CoinSpend]) -> Result<(), WalletError> {
+    for coin_spend in coin_spends {
+        // The payments that an offer asks for aren't always a valid spend.
+        if !is_placeholder_spend(coin_spend) && run_usual_conditions(coin_spend)?.is_none() {
+            return Err(WalletError::UnusualCondition(coin_spend.coin.coin_id()));
+        }
+    }
+
+    Ok(())
+}
+
+/// What a spend does, or nothing if any of its conditions aren't known to nodes, or aren't written
+/// the usual way.
+fn run_usual_conditions(coin_spend: &CoinSpend) -> Result<Option<Vec<Condition>>, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let solution = coin_spend.solution.to_clvm(&mut allocator)?;
+    let output = run_puzzle(&mut allocator, puzzle, solution)?;
+    let conditions = usual_conditions(&mut allocator, output)?;
+
+    // Only the puzzles of tokens and singletons use these, and they don't end up on chain. What
+    // comes after a soft fork's cost could be used for something later.
+    Ok(conditions.filter(|conditions| {
+        !conditions.iter().any(|condition| {
+            matches!(
+                condition,
+                Condition::Softfork(_)
+                    | Condition::TransferNft(_)
+                    | Condition::RunCatTail(_)
+                    | Condition::MeltSingleton(_)
+                    | Condition::UpdateNftMetadata(_)
+                    | Condition::UpdateDatastoreMerkleRoot(_)
+            )
+        })
+    }))
+}
+
+/// Reads a list of conditions, or nothing if any of them aren't known, or aren't written the usual
+/// way. Sage could read those differently than a node does.
+fn usual_conditions(
+    allocator: &mut Allocator,
+    output: NodePtr,
+) -> Result<Option<Vec<Condition>>, WalletError> {
+    let Ok(conditions) = Vec::<Condition>::from_clvm(allocator, output) else {
+        return Ok(None);
+    };
+    let rewritten = conditions.to_clvm(allocator)?;
+
+    // What a puzzle returns can share its parts, so that it's huge once it's written out.
+    let mut cache = TreeCache::default();
+
+    let is_usual = !conditions
+        .iter()
+        .any(|condition| matches!(condition, Condition::Other(_)))
+        && tree_hash_cached(allocator, rewritten, &mut cache)
+            == tree_hash_cached(allocator, output, &mut cache);
+
+    Ok(is_usual.then_some(conditions))
+}
+
 #[cfg(test)]
 mod tests {
+    use chia_wallet_sdk::clvm_traits::{clvm_list, clvm_quote};
+
     use crate::quoted_spend;
 
     use super::*;
@@ -252,5 +323,95 @@ mod tests {
             Transaction::from_coin_spends(vec![first, second]),
             Err(WalletError::AmountOverflow)
         ));
+    }
+
+    fn usual(condition: impl ToClvm<Allocator>) -> anyhow::Result<bool> {
+        usual_output([condition])
+    }
+
+    fn usual_output(output: impl ToClvm<Allocator>) -> anyhow::Result<bool> {
+        let mut ctx = SpendContext::new();
+        let puzzle = ctx.alloc(&clvm_quote!(output))?;
+        let coin = Coin::new(parent(), ctx.tree_hash(puzzle).into(), 1000);
+        ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
+        let result = check_usual_conditions(&ctx.take());
+        assert!(matches!(
+            result,
+            Ok(()) | Err(WalletError::UnusualCondition(_))
+        ));
+        Ok(result.is_ok())
+    }
+
+    #[test]
+    fn test_usual_conditions() -> anyhow::Result<()> {
+        let hash = parent();
+
+        // Memos can have any shape.
+        assert!(usual(clvm_list!(51, hash, 1000))?);
+        assert!(usual(clvm_list!(51, hash, 0, ()))?);
+        assert!(usual(clvm_list!(51, hash, u64::MAX, "memo"))?);
+        assert!(usual(clvm_list!(51, hash, 128, (hash, ("memo", (1, 2)))))?);
+        assert!(usual(clvm_list!(51, hash, 1, clvm_list!(hash, "memo")))?);
+        assert!(usual(clvm_list!(60, ()))?);
+        assert!(usual(clvm_list!(67, 23, "message", hash))?);
+        assert!(usual(clvm_list!(76))?);
+        assert!(usual(clvm_list!(80, 0))?);
+        assert!(usual(clvm_list!(
+            1,
+            clvm_list!(Bytes::new(vec![0, 51])),
+            5
+        ))?);
+        assert!(usual((1, 5))?);
+
+        Ok(())
+    }
+
+    /// None of these are something that Sage would write.
+    #[test]
+    fn test_unusual_conditions() -> anyhow::Result<()> {
+        let hash = parent();
+        let atom = |bytes: &[u8]| Bytes::new(bytes.to_vec());
+
+        // Padded opcode
+        assert!(!usual((atom(&[0, 51]), clvm_list!(hash, 1000)))?);
+        // Negative opcode
+        assert!(!usual((atom(&[0xff, 0xf6]), clvm_list!((), (), ())))?);
+        // Unknown opcode
+        assert!(!usual((99, ()))?);
+        // Long opcode
+        assert!(!usual((256, ()))?);
+        // Padded amount
+        assert!(!usual((51, (hash, (atom(&[0, 1]), ()))))?);
+        // Zero amount
+        assert!(!usual((51, (hash, (atom(&[0]), ()))))?);
+        // Negative amount
+        assert!(!usual((51, clvm_list!(hash, -1)))?);
+        // Extra argument
+        assert!(!usual((51, clvm_list!(hash, 1000, (), 1)))?);
+        // Unterminated
+        assert!(!usual((51, (hash, (1000, 1))))?);
+        // Unterminated message
+        assert!(!usual((67, (23, ("message", (hash, 1)))))?);
+        // Unterminated without arguments
+        assert!(!usual((76, 1))?);
+        // Negative time
+        assert!(!usual((81, clvm_list!(-1)))?);
+        // Softfork
+        assert!(!usual((90, clvm_list!(1, 51)))?);
+        // Nft transfer
+        assert!(!usual((-10, clvm_list!((), (), ())))?);
+        // Melt
+        assert!(!usual((51, clvm_list!((), -113)))?);
+        // Token rules
+        assert!(!usual((51, clvm_list!((), -113, 1, ())))?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_unterminated_list_of_conditions() -> anyhow::Result<()> {
+        assert!(!usual_output((clvm_list!(1), 1))?);
+        assert!(usual_output((clvm_list!(1), ()))?);
+        Ok(())
     }
 }

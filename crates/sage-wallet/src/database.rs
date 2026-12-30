@@ -107,6 +107,9 @@ async fn insert_cat_asset(
     })
     .await?;
 
+    tx.update_asset_kind(info.asset_id, AssetKind::Token)
+        .await?;
+
     tx.update_hidden_puzzle_hash(info.asset_id, info.hidden_puzzle_hash)
         .await?;
 
@@ -217,6 +220,8 @@ pub async fn insert_puzzle(
                 kind: AssetKind::Did,
             })
             .await?;
+            tx.update_asset_kind(info.launcher_id, AssetKind::Did)
+                .await?;
 
             tx.insert_did(info.launcher_id, &coin_info).await?;
 
@@ -680,6 +685,8 @@ pub async fn insert_nft(
     }
 
     tx.insert_asset(asset).await?;
+    tx.update_asset_kind(info.launcher_id, AssetKind::Nft)
+        .await?;
 
     tx.insert_nft(info.launcher_id, &coin_info).await?;
 
@@ -740,39 +747,6 @@ pub async fn insert_option(
 ) -> Result<bool, WalletError> {
     let coin_id = coin_state.coin.coin_id();
 
-    if let Some(lineage_proof) = lineage_proof {
-        tx.insert_lineage_proof(coin_id, lineage_proof).await?;
-    }
-
-    let (strike_asset_hash, strike_amount) = match context.metadata.strike_type {
-        OptionType::Xch { amount } => (Bytes32::default(), amount),
-        OptionType::Cat { asset_id, amount }
-        | OptionType::RevocableCat {
-            asset_id, amount, ..
-        } => {
-            tx.insert_asset(Asset {
-                hash: asset_id,
-                name: None,
-                ticker: None,
-                precision: 3,
-                icon_url: None,
-                description: None,
-                is_sensitive_content: false,
-                is_visible: true,
-                hidden_puzzle_hash: None,
-                kind: AssetKind::Token,
-            })
-            .await?;
-
-            (asset_id, amount)
-        }
-        OptionType::Nft { .. } => {
-            warn!("Received an option contract coin with an unsupported strike type, deleting it");
-            tx.delete_coin(coin_id).await?;
-            return Ok(false);
-        }
-    };
-
     let underlying = OptionUnderlying::new(
         info.launcher_id,
         context.creator_puzzle_hash,
@@ -781,11 +755,92 @@ pub async fn insert_option(
         context.metadata.strike_type,
     );
 
+    let underlying_p2_puzzle_hash = match &context.underlying_kind {
+        ChildKind::Cat {
+            info,
+            clawback: None,
+            ..
+        } => info.p2_puzzle_hash,
+        _ => context.underlying.coin.puzzle_hash,
+    };
+
+    // Nothing is saved or deleted for the underlying coin unless it's locked for this option.
+    if !info.is_backed_by(
+        &underlying,
+        context.underlying.coin,
+        underlying_p2_puzzle_hash,
+    ) {
+        warn!(
+            "Deleting option contract coin {coin_id} because its underlying coin or terms aren't what it says"
+        );
+        tx.delete_coin(coin_id).await?;
+        return Ok(false);
+    }
+
+    if let Some(lineage_proof) = lineage_proof {
+        tx.insert_lineage_proof(coin_id, lineage_proof).await?;
+    }
+
+    let (strike_asset_hash, strike_hidden_puzzle_hash) = match context.metadata.strike_type {
+        OptionType::Xch { .. } => (Bytes32::default(), None),
+        OptionType::Cat { asset_id, .. } => (asset_id, None),
+        OptionType::RevocableCat {
+            asset_id,
+            hidden_puzzle_hash,
+            ..
+        } => (asset_id, Some(hidden_puzzle_hash)),
+        OptionType::Nft { .. } => {
+            warn!("Received an option contract coin with an unsupported strike type, deleting it");
+            tx.delete_coin(coin_id).await?;
+            return Ok(false);
+        }
+    };
+
+    if context.metadata.strike_type.is_hinted() {
+        // What an asset is, is only certain if the wallet has had a coin of it. Otherwise, it may
+        // just be what an offer says.
+        let is_other_asset = tx
+            .existing_hidden_puzzle_hash(strike_asset_hash)
+            .await?
+            .is_some()
+            && tx
+                .asset(strike_asset_hash)
+                .await?
+                .is_some_and(|asset| asset.kind != AssetKind::Token);
+
+        // The first of these is how XCH is saved.
+        if strike_asset_hash == Bytes32::default()
+            || strike_asset_hash == info.launcher_id
+            || is_other_asset
+        {
+            warn!("Deleting option contract coin {coin_id} because its strike isn't a CAT");
+            tx.delete_coin(coin_id).await?;
+            return Ok(false);
+        }
+
+        // Anyone can make an option, so it doesn't decide whether the wallet treats the CAT itself
+        // as revocable.
+        tx.insert_asset(Asset {
+            hash: strike_asset_hash,
+            name: None,
+            ticker: None,
+            precision: 3,
+            icon_url: None,
+            description: None,
+            is_sensitive_content: false,
+            is_visible: true,
+            hidden_puzzle_hash: None,
+            kind: AssetKind::Token,
+        })
+        .await?;
+    }
+
     let coin_info = OptionCoinInfo {
         underlying_coin_hash: info.underlying_coin_id,
-        underlying_delegated_puzzle_hash: underlying.delegated_puzzle().tree_hash().into(),
+        underlying_delegated_puzzle_hash: info.underlying_delegated_puzzle_hash,
         strike_asset_hash,
-        strike_amount,
+        strike_hidden_puzzle_hash,
+        strike_amount: context.metadata.strike_type.amount(),
     };
 
     let mut asset = Asset {
@@ -802,6 +857,8 @@ pub async fn insert_option(
     };
 
     tx.insert_asset(asset.clone()).await?;
+    tx.update_asset_kind(info.launcher_id, AssetKind::Option)
+        .await?;
 
     // We need to insert the underlying coin first so we can insert the option row
     if let Some(height) = context.underlying.created_height {
@@ -814,7 +871,7 @@ pub async fn insert_option(
 
     tx.insert_coin(context.underlying).await?;
 
-    // We will never update the option contract row since it's static
+    // This never changes, but it may have been saved before it was checked
     tx.insert_option(info.launcher_id, &coin_info).await?;
 
     if lineage_proof.is_some() {
