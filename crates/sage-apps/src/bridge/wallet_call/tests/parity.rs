@@ -372,7 +372,7 @@ async fn a_level_allows_exactly_its_own_methods() {
             }
             let app = both.app(name, &malformed).await;
             assert_eq!(denied(app), !allowed, "app {level:?} {name}");
-            if *name != "wallet.getSecretKey" {
+            if !NOT_FOR_AGENTS.contains(name) {
                 let agent = both.mcp.call(&tool(name), &malformed).await;
                 assert_eq!(denied(agent), !allowed, "agent {level:?} {name}");
             }
