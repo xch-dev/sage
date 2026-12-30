@@ -940,6 +940,7 @@ impl SyncManager {
                 let task = tokio::spawn(
                     NftUriQueue::new(
                         wallet.db.clone(),
+                        self.state.clone(),
                         self.event_sender.clone(),
                         self.network.clone(),
                     )

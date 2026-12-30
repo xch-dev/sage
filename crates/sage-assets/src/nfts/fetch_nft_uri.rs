@@ -397,7 +397,41 @@ fn is_generic_mime_type(mime_type: &str) -> bool {
         || essence.eq_ignore_ascii_case("binary/octet-stream")
 }
 
+/// The MIME type of a file that didn't come with one, by the end of its name.
+fn mime_type_by_name(name: &str) -> Option<&'static str> {
+    let (_, extension) = name.rsplit_once('.')?;
+
+    match extension.to_ascii_lowercase().as_str() {
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "json" => Some("application/json"),
+        "txt" => Some("text/plain"),
+        _ => None,
+    }
+}
+
 impl Download {
+    /// A file that wasn't downloaded from a web server, which would have said what type it is.
+    pub fn from_named_blob(blob: Vec<u8>, name: &str) -> Self {
+        let mime_type = mime_type_by_name(name)
+            .map(ToString::to_string)
+            .or_else(|| sniff_mime_type(&blob))
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+
+        let mut hasher = Sha256::new();
+        hasher.update(&blob);
+        let hash = Bytes32::new(hasher.finalize());
+
+        Self {
+            blob,
+            mime_type,
+            hash,
+        }
+    }
+
     /// Makes a thumbnail for the file, preferring MintGarden's if it has one.
     pub async fn into_data(self, testnet: bool) -> Data {
         let Self {
@@ -552,6 +586,38 @@ mod tests {
             Some("application/json")
         );
         assert_eq!(sniff_mime_type(b"\0\x01\x02"), None);
+    }
+
+    #[test]
+    fn test_named_blob() {
+        for (name, blob, mime_type) in [
+            ("7-1234567-89.svg", &b"<svg></svg>"[..], "image/svg+xml"),
+            ("about.JSON", b"{}", "application/json"),
+            // Without a known extension, it depends on what's in the file.
+            ("about", b"{}", "application/json"),
+            ("file.bin", b"{}", "application/json"),
+            ("file.bin", b"\0\x01\x02", "application/octet-stream"),
+        ] {
+            let download = Download::from_named_blob(blob.to_vec(), name);
+            assert_eq!(download.mime_type, mime_type, "{name}");
+        }
+
+        assert_eq!(
+            Download::from_named_blob(b"{}".to_vec(), "")
+                .hash
+                .to_string(),
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        );
+    }
+
+    /// The web can't have a `clvm://` file, so that mustn't look like a temporary problem.
+    #[tokio::test]
+    async fn test_clvm_uri_is_not_downloaded() {
+        let url = "clvm://6d6f6f6e6d6f6f6e6d6f6f6e6d6f6f6e6d6f6f6e6d6f6f6e6d6f6f6e6d6f6f6e/1.svg";
+        let error = download(&CLIENT, url, &AtomicUsize::new(0))
+            .await
+            .unwrap_err();
+        assert!(!error.is_transient());
     }
 
     #[test]
