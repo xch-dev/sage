@@ -301,7 +301,6 @@ describe("an agent's request", () => {
       externallyObservable: false,
       revealsSecrets: false,
       group: 'read',
-      grantedByDefault: false,
       levels: ['readOnly', 'transact'],
     } satisfies AgentCapabilityView;
     await show([

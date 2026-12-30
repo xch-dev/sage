@@ -7,7 +7,11 @@ export type {
   PermissionEditorProps,
   RequestedPermissionsView,
 } from './PermissionsEditor';
-export { unavailableLevels, withAccessLevel } from './accessLevel';
+export {
+  capabilitiesAtLevel,
+  unavailableLevels,
+  withAccessLevel,
+} from './accessLevel';
 export {
   emptyGrantedPermissionsInput,
   initialGrantedPermissionsInput,

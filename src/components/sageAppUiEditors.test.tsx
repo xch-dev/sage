@@ -211,6 +211,25 @@ describe('access levels', () => {
     });
   });
 
+  it('warns about websites only if the level gives the app something', () => {
+    const network = {
+      whitelist: [{ scheme: 'https', host: 'example.com' }],
+      whitelistByNetwork: {},
+    };
+    for (const [capabilities, warns] of [
+      [['wallet.get_coins'], true],
+      [['storage.persistent_webview'], false],
+    ] as const) {
+      renderApp(
+        { optional: ['wallet.get_coins', 'storage.persistent_webview'] },
+        { level: 'readOnly', capabilities: [...capabilities], network },
+      );
+      const warning = screen.queryByText(/can also contact websites/);
+      expect(warning !== null).toBe(warns);
+      cleanup();
+    }
+  });
+
   it('can leave a level that nothing in the app uses any more', () => {
     const onChange = renderApp(
       { optional: ['storage.persistent_webview'] },

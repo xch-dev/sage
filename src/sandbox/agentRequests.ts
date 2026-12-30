@@ -64,7 +64,6 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
             externallyObservable: false,
             revealsSecrets: false,
             group: 'read',
-            grantedByDefault: false,
             levels: ['readOnly', 'transact'],
           },
           {
@@ -74,7 +73,6 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
             externallyObservable: true,
             revealsSecrets: false,
             group: 'actAsking',
-            grantedByDefault: false,
             levels: ['transact'],
           },
         ],

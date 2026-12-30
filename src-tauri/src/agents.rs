@@ -569,9 +569,13 @@ pub async fn agents_resolve_approval(
     } else {
         Decision::Reject
     };
-    state
-        .broker()?
-        .resolve(&id, decision)
+    let broker = state.broker()?;
+    let mut result = Ok(());
+    if approved {
+        result = broker.check_may_add(&id).await;
+    }
+    result
+        .and_then(|()| broker.resolve(&id, decision))
         .map_err(|err| match err {
             ResolveError::NotWaiting => error(ErrorKind::NotFound, err.to_string()),
             ResolveError::Invalid(_) => bad_request(err.to_string()),

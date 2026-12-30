@@ -532,29 +532,6 @@ static TOOLS: &[AgentTool] = &[
     ),
 ];
 
-/// What an agent without a level starts with: reading the wallet, but not the address book or known
-/// handles, which the Read only level does include.
-/// Written out, so that a new capability stays unticked until someone decides otherwise.
-const DEFAULT_CAPABILITIES: &[Capability] = &[
-    Capability::WalletGetWallet,
-    Capability::WalletGetSyncStatus,
-    Capability::WalletGetVersion,
-    Capability::WalletGetTokens,
-    Capability::WalletGetCoins,
-    Capability::WalletGetCoinsByIds,
-    Capability::WalletGetSpendableCoinCount,
-    Capability::WalletGetTransactions,
-    Capability::WalletGetTransaction,
-    Capability::WalletGetPendingTransactions,
-    Capability::WalletGetXchUsdPrice,
-    Capability::WalletCheckAddress,
-    Capability::WalletGetAssetBalance,
-    Capability::WalletGetAssetCoins,
-    Capability::WalletFilterUnlockedCoins,
-    Capability::WalletGetPublicKeys,
-    Capability::WalletGetDerivations,
-];
-
 /// How the permissions list groups what agents can be granted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "tauri", derive(serde::Deserialize, specta::Type))]
@@ -599,8 +576,6 @@ pub struct AgentCapabilityView {
     pub externally_observable: bool,
     pub reveals_secrets: bool,
     pub group: AgentCapabilityGroup,
-    /// Whether it's ticked for a new agent.
-    pub granted_by_default: bool,
     /// The access levels that include it.
     pub levels: Vec<AccessLevel>,
 }
@@ -614,15 +589,9 @@ impl From<Capability> for AgentCapabilityView {
             externally_observable: capability.externally_observable(),
             reveals_secrets: capability.reveals_secrets(),
             group: capability_group(capability),
-            granted_by_default: is_default_capability(capability),
             levels: AccessLevel::including(capability),
         }
     }
-}
-
-/// Whether a new agent starts with it.
-pub fn is_default_capability(capability: Capability) -> bool {
-    DEFAULT_CAPABILITIES.contains(&capability)
 }
 
 pub fn capability_group(capability: Capability) -> AgentCapabilityGroup {
@@ -653,7 +622,7 @@ mod tests {
     use sage_wallet_methods::{MethodError, wallet_methods};
 
     use super::*;
-    use crate::{login, two_wallets};
+    use crate::{agent_level_capabilities, login, two_wallets};
 
     fn tool(name: &str) -> &'static AgentTool {
         find_agent_tool(name).expect("tool exists")
@@ -758,43 +727,23 @@ mod tests {
     }
 
     #[test]
-    fn new_agents_start_with_reading_only() {
-        let left_out: Vec<_> = grantable_capabilities()
-            .into_iter()
-            .filter(|capability| !is_default_capability(*capability))
-            .map(Capability::key)
-            .collect();
-        assert_eq!(
-            left_out,
-            [
-                "wallet.get_contacts",
-                "wallet.get_handles",
-                "wallet.resolve_handle",
-                "wallet.send_xch",
-                "wallet.sign_coin_spends",
-                "wallet.sign_message",
-                "wallet.create_offer",
-                "wallet.send_transaction",
-            ]
-        );
+    fn capabilities_are_grouped_by_what_they_do() {
         let in_group = |group| {
             let capabilities = grantable_capabilities().into_iter();
             let own = capabilities.filter(|c| capability_group(*c) == group);
-            own.map(Capability::key).collect::<Vec<_>>()
+            own.collect::<Vec<_>>()
         };
         assert_eq!(in_group(AgentCapabilityGroup::ActAsking).len(), 4);
         assert_eq!(
             in_group(AgentCapabilityGroup::ActWithoutAsking),
-            ["wallet.send_transaction"]
+            [Capability::WalletSendTransaction]
         );
-        for capability in DEFAULT_CAPABILITIES {
-            assert!(grantable_capabilities().contains(capability));
-            assert_eq!(capability_group(*capability), AgentCapabilityGroup::Read);
-        }
         assert_eq!(
-            capability_group(Capability::WalletResolveHandle),
-            AgentCapabilityGroup::LookUpOnline
+            in_group(AgentCapabilityGroup::LookUpOnline),
+            [Capability::WalletResolveHandle]
         );
+        let reads: BTreeSet<_> = in_group(AgentCapabilityGroup::Read).into_iter().collect();
+        assert_eq!(reads, agent_level_capabilities(AccessLevel::ReadOnly));
     }
 
     #[test]

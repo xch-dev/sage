@@ -19,12 +19,13 @@ const defaultLabels: AccessLevelEditorLabels = {
   chooseIndividually: 'Choose individually',
   readOnly: 'Read only',
   readOnlyDescription:
-    'See balances, coins, transactions, public keys and your address book.',
+    'See balances, coins, transactions, public keys, saved token names, handles Sage already verified and your address book.',
   transact: 'Transact',
   transactDescription:
     'Also send, sign, make offers and look up handles online. Sage asks you each time, except to look up a handle or broadcast a transaction that is already signed.',
   fixed: "This app can't ask for more. Only you can change its access.",
-  replaces: 'Saving replaces the permissions you chose individually.',
+  replaces:
+    'Saving replaces the wallet permissions you chose individually. Its other permissions and websites stay as you set them.',
 };
 
 export const ACCESS_LEVELS: AccessLevel[] = ['readOnly', 'transact'];
@@ -55,7 +56,7 @@ export function AccessLevelEditor({
   const firstAvailable = ACCESS_LEVELS.find((option) => !unavailable[option]);
 
   const noLevelReason =
-    usesLevel || firstAvailable
+    level || firstAvailable
       ? undefined
       : unavailable[ACCESS_LEVELS[ACCESS_LEVELS.length - 1]];
 
@@ -103,7 +104,7 @@ export function AccessLevelEditor({
         </p>
       ) : null}
 
-      {usesLevel ? (
+      {usesLevel && !noLevelReason ? (
         <>
           <div className='overflow-hidden rounded-xl border border-border'>
             {ACCESS_LEVELS.map((option, index) => {

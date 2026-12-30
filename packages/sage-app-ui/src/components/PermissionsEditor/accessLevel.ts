@@ -72,7 +72,7 @@ export function levelSummary(
   held: UserBridgeCapability[],
   definitions: SageAppCapabilityDefinitionView[],
   level: AccessLevel,
-): { gets: string; missing: string | null } {
+): { gets: string; missing: string | null; hasAny: boolean } {
   const allowed = capabilitiesAtLevel(asked, definitions, level);
   const labels = (capabilities: UserBridgeCapability[]) =>
     [
@@ -91,7 +91,11 @@ export function levelSummary(
   } else if (lacks.length > 0) {
     gets = 'This app has nothing from this level yet.';
   }
-  return { gets, missing: lacks.length > 0 ? labels(lacks) : null };
+  return {
+    gets,
+    missing: lacks.length > 0 ? labels(lacks) : null,
+    hasAny: has.length > 0,
+  };
 }
 
 /** The grant after picking a level. Individual choices start from what the level gave. */

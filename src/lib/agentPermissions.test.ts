@@ -13,7 +13,6 @@ import {
   groupAgentDefinitions,
   hasSelectableWallet,
   hasUnsavedAgentChanges,
-  initialAgentCapabilities,
   isAgentStoreUnavailable,
   isValidAgentPort,
   mcpClientSnippets,
@@ -29,7 +28,6 @@ const defA: AgentCapabilityView = {
   externallyObservable: false,
   revealsSecrets: false,
   group: 'read',
-  grantedByDefault: true,
   levels: ['readOnly', 'transact'],
 };
 
@@ -40,7 +38,6 @@ const defB: AgentCapabilityView = {
   externallyObservable: false,
   revealsSecrets: false,
   group: 'read',
-  grantedByDefault: true,
   levels: ['readOnly', 'transact'],
 };
 
@@ -69,7 +66,6 @@ describe('toEditorDefinitions', () => {
         externallyObservable: true,
         revealsSecrets: false,
         group: 'lookUpOnline',
-        grantedByDefault: false,
         levels: ['transact'],
       },
     ]);
@@ -109,21 +105,6 @@ describe('agentGrantedPermissions', () => {
       capabilities: ['wallet.get_coins'],
       network: { whitelist: [], whitelistByNetwork: {} },
     });
-  });
-});
-
-describe('initialAgentCapabilities', () => {
-  it('grants only the defaults to a new agent', () => {
-    const unticked = { ...defB, grantedByDefault: false };
-    expect(initialAgentCapabilities(null, [defA, unticked])).toEqual([
-      defA.key,
-    ]);
-  });
-
-  it("keeps an existing agent's capabilities", () => {
-    expect(
-      initialAgentCapabilities(agentWith(['wallet.get_coins']), [defA, defB]),
-    ).toEqual(['wallet.get_coins']);
   });
 });
 

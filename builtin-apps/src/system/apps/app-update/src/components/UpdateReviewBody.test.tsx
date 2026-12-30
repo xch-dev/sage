@@ -46,6 +46,20 @@ const definitions = [
     flags,
     levels: ['transact'],
   },
+  {
+    key: 'wallet.get_secret_key',
+    label: 'Read secret key',
+    description: 'Reads the secret key.',
+    flags,
+    levels: [],
+  },
+  {
+    key: 'storage.persistent_webview',
+    label: 'Store data',
+    description: 'Stores data.',
+    flags,
+    levels: null,
+  },
 ];
 
 type Network = {
@@ -130,6 +144,14 @@ describe('UpdateReviewBody', () => {
       true,
     ],
     [
+      'a website, but nothing from the level',
+      {
+        required: 'storage.persistent_webview',
+        has: { ...nowhere, whitelist: [site] },
+      },
+      false,
+    ],
+    [
       'a website, but no level',
       { level: null, has: { ...nowhere, whitelist: [site] } },
       false,
@@ -153,6 +175,37 @@ describe('UpdateReviewBody', () => {
         network: nowhere,
       },
     });
+  });
+
+  it('says what choosing individually keeps', async () => {
+    show({ required: 'wallet.send_xch' });
+    const keeps = /keeps the ones it has now.*can ask you for more again/;
+    expect(screen.queryByText(keeps)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Choose individually' }),
+    );
+    expect(screen.queryByText(keeps)).not.toBeNull();
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(applyUpdate).toHaveBeenCalled());
+    expect(applyUpdate.mock.lastCall).toMatchObject([
+      {
+        additionalGrantedPermissions: {
+          level: null,
+          capabilities: ['wallet.send_xch'],
+        },
+      },
+    ]);
+  });
+
+  it('says that no level is enough before anything is picked', () => {
+    show({ required: 'wallet.get_secret_key' });
+    expect(
+      screen.queryByText(/No level is enough.*needs: Read secret key/),
+    ).not.toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(confirmButton().disabled).toBe(true);
   });
 
   it('waits for a new level, and until its summary has been seen', async () => {

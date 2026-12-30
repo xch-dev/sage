@@ -1073,7 +1073,15 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
         },
         ..f.agent().await.edit()
     };
+    f.broker.check_may_add(&id).await.unwrap();
     f.edit(&edit).await;
+    // The user is told why, and can still reject it.
+    let told = f.broker.check_may_add(&id).await.unwrap_err();
+    assert!(
+        told.to_string()
+            .starts_with("You gave this agent an access level")
+    );
+    assert_eq!(f.broker.pending().await.unwrap().len(), 1);
     f.broker.resolve(&id, approve()).unwrap();
     assert_eq!(f.code(&id).await, "permission_denied");
     let refused = f.request(&["wallet.send_xch"], soon()).await.unwrap_err();
@@ -1084,6 +1092,21 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
     let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
     assert_eq!(refused.code, "permission_denied");
     assert!(!refused.message.contains("access level"));
+
+    f.let_it_ask().await;
+    let id = f.ask_for(&[CONTACTS]).await;
+    let edit = AgentEdit {
+        access: custom(&GRANT, false),
+        ..f.agent().await.edit()
+    };
+    f.edit(&edit).await;
+    let told = f.broker.check_may_add(&id).await.unwrap_err();
+    assert!(
+        told.to_string()
+            .starts_with("You stopped this agent from asking")
+    );
+    f.broker.resolve(&id, Decision::Reject).unwrap();
+    assert_eq!(f.code(&id).await, "user_denied");
 
     f.let_it_ask().await;
     let id = f.ask_for(&[CONTACTS]).await;

@@ -3,6 +3,7 @@ import {
   AccessLevelEditor,
   AccessLevelSummary,
   appIconFromCommonView,
+  capabilitiesAtLevel,
   AppModalShell,
   reachesWebsites,
   unavailableLevels,
@@ -103,6 +104,19 @@ export function UpdateReviewBody({ state, onReload }: any) {
   const contactsWebsites =
     reachesWebsites(additionalGrantedPermissions.network) ||
     reachesWebsites(installedApp?.common.grantedPermissions.network);
+
+  // A damaged app's permissions aren't known here, so it may read something.
+  const readsSomething =
+    !installedApp ||
+    (currentLevel !== null &&
+      capabilitiesAtLevel(
+        [
+          ...installedApp.common.grantedPermissions.capabilities,
+          ...additionalGrantedPermissions.capabilities,
+        ],
+        state.definitions,
+        currentLevel,
+      ).length > 0);
 
   async function close() {
     const client = await getSageSystemClient();
@@ -267,7 +281,10 @@ export function UpdateReviewBody({ state, onReload }: any) {
           capabilityDefinitions={state.definitions}
         />
 
-        {currentLevel !== null && !needsNewLevel && contactsWebsites ? (
+        {currentLevel !== null &&
+        !needsNewLevel &&
+        contactsWebsites &&
+        readsSomething ? (
           <WebsiteWarning />
         ) : null}
 
@@ -283,6 +300,12 @@ export function UpdateReviewBody({ state, onReload }: any) {
               disabled={submitting}
               onLevelChange={setPickedLevel}
             />
+            {pickedLevel === null ? (
+              <p className='text-sm'>
+                The app gets the new permissions above, and keeps the ones it
+                has now that it still asks for. It can ask you for more again.
+              </p>
+            ) : null}
             {pickedLevel ? (
               <AccessLevelSummary
                 level={pickedLevel}

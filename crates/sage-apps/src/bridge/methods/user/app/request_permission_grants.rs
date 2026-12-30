@@ -250,8 +250,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AppRequestCapabilityGrant, AppRequestNetworkWhitelistGrant, SharedSageApp, app_asking_for,
-        bridge_request,
+        AppRequestCapabilityGrant, AppRequestNetworkWhitelistGrant, BridgeRegistryKind,
+        SharedSageApp, app_asking_for, bridge_request, refused_by_level,
     };
 
     fn target(host: &str) -> PermissionGrantNetworkTarget {
@@ -413,6 +413,17 @@ mod tests {
         for (method, params, _) in requests() {
             let refused = dialog(&app, method, &params).unwrap_err();
             assert_eq!(refused, "permission_denied", "{params}");
+
+            // Approving a dialog from before the level tells the user why it can't be added.
+            let request = bridge_request(method.name(), &params);
+            let told = refused_by_level(&app, BridgeRegistryKind::User, &request);
+            assert!(
+                told.is_some_and(|why| why.contains("access level")),
+                "{params}"
+            );
+            let free = app_asking_for(None, &["held.example.com"], &["new.example.com"]);
+            let told = refused_by_level(&free, BridgeRegistryKind::User, &request);
+            assert_eq!(told, None, "{params}");
         }
 
         // Asking for what it has still succeeds.
@@ -428,6 +439,9 @@ mod tests {
         ];
         for (method, params) in has {
             assert!(dialog(&app, method, &params).unwrap().is_none(), "{params}");
+            let request = bridge_request(method.name(), &params);
+            let told = refused_by_level(&app, BridgeRegistryKind::User, &request);
+            assert_eq!(told, None, "{params}");
         }
     }
 }

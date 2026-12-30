@@ -21,7 +21,6 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: false,
     revealsSecrets: false,
     group: 'read',
-    grantedByDefault: true,
     levels: ['readOnly', 'transact'],
   },
   {
@@ -31,7 +30,6 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: false,
     revealsSecrets: false,
     group: 'read',
-    grantedByDefault: true,
     levels: ['readOnly', 'transact'],
   },
   {
@@ -41,7 +39,6 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: true,
     revealsSecrets: false,
     group: 'lookUpOnline',
-    grantedByDefault: false,
     levels: ['transact'],
   },
 ];

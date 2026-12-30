@@ -46,7 +46,7 @@ export function AccessLevelSummary({
   contactsWebsites,
   onAllowMissing,
 }: AccessLevelSummaryProps) {
-  const { gets, missing } = levelSummary(
+  const { gets, missing, hasAny } = levelSummary(
     asked,
     held,
     capabilityDefinitions,
@@ -70,7 +70,7 @@ export function AccessLevelSummary({
           ) : null}
         </div>
       ) : null}
-      {contactsWebsites ? <WebsiteWarning /> : null}
+      {contactsWebsites && hasAny ? <WebsiteWarning /> : null}
     </div>
   );
 }

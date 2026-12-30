@@ -280,7 +280,6 @@ describe('AgentSettings', () => {
       externallyObservable: false,
       revealsSecrets: false,
       group: 'read',
-      grantedByDefault: false,
       levels,
     });
     commands.agentsListCapabilities.mockResolvedValue([

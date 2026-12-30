@@ -96,17 +96,6 @@ export function agentLevelCapabilities(
   );
 }
 
-export function initialAgentCapabilities(
-  agent: Agent | null,
-  definitions: AgentCapabilityView[],
-): Capability[] {
-  return agent
-    ? agent.capabilities
-    : definitionKeys(
-        definitions.filter((definition) => definition.grantedByDefault),
-      );
-}
-
 const GROUP_ORDER: AgentCapabilityGroup[] = [
   'read',
   'lookUpOnline',

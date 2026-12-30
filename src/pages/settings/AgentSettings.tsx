@@ -37,7 +37,6 @@ import {
   defaultAgentWalletScope,
   hasSelectableWallet,
   hasUnsavedAgentChanges,
-  initialAgentCapabilities,
   isAgentStoreUnavailable,
   isValidAgentPort,
   MAX_AGENT_PORT,
@@ -53,7 +52,7 @@ import { ServerStatusIndicator, SettingsSection } from './SettingsSection';
 const REFRESH_INTERVAL_MS = 5000;
 
 function accessSummary(agent: Agent) {
-  return agent.level ? accessLevelLabel(agent.level) : t`Custom`;
+  return agent.level ? accessLevelLabel(agent.level) : t`Chosen individually`;
 }
 
 function lastUsedSummary(lastUsedAtMs: number | null) {
@@ -416,7 +415,7 @@ function AgentDialog({
 
   const [name, setName] = useState('');
   const [level, setLevel] = useState<AccessLevel | null>('readOnly');
-  // Null until edited, so a new agent follows the definitions even if they load late.
+  // Null until edited. A new agent has a level, so leaving that sets where these start.
   const [editedCapabilities, setEditedCapabilities] = useState<
     Capability[] | null
   >(null);
@@ -452,8 +451,7 @@ function AgentDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agent]);
 
-  const capabilities =
-    editedCapabilities ?? initialAgentCapabilities(agent, definitions);
+  const capabilities = editedCapabilities ?? agent?.capabilities ?? [];
   const loadedWallets = wallets ?? [];
   const walletSelected = hasSelectableWallet(walletScope, loadedWallets);
 

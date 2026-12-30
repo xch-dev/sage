@@ -815,10 +815,6 @@ export type AgentCapabilityGroup = "read" | "lookUpOnline" |
  */
 export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean; group: AgentCapabilityGroup; 
 /**
- * Whether it's ticked for a new agent.
- */
-grantedByDefault: boolean; 
-/**
  * The access levels that include it.
  */
 levels: AccessLevel[] }

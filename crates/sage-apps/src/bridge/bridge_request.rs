@@ -16,7 +16,7 @@ use crate::{
     ensure_approval_expiry_loop, finish_app_call, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app, run_app_method,
     start_app_call, subscribe_bridge, sync_bridge_approval_runtime, take_pending_approval,
-    unix_timestamp_ms, write_pending_approval,
+    unix_timestamp_ms, waiting_request, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -82,6 +82,19 @@ pub(crate) async fn process_after_approval(
     apps_state: &State<'_, AppsHostState>,
     args: ResolveBridgeApprovalArgs,
 ) -> Result<(), String> {
+    // Checked while the request still waits, so the dialog stays open and can say why.
+    if args.approved
+        && let Some((app_id, kind, request)) =
+            waiting_request(&apps_state.bridge, &args.approval_id).await
+    {
+        let app = resolve_app(app_handle, &app_id)
+            .await
+            .map_err(|err| format!("Failed to resolve app: {err}"))?;
+        if let Some(reason) = refused_by_level(&app.clone_app_for_operation(), kind, &request) {
+            return Err(reason.to_string());
+        }
+    }
+
     // If this fails before answering, dropping the waiting request answers it with an error.
     let mut pending = take_pending_approval(&apps_state.bridge, &args.approval_id)
         .await
@@ -140,6 +153,30 @@ pub(crate) async fn process_after_approval(
     }
 
     Ok(())
+}
+
+/// What to tell the user if they gave the app a level while it asked for permissions.
+pub(crate) fn refused_by_level(
+    app: &SharedSageApp,
+    registry_kind: BridgeRegistryKind,
+    request: &RustBridgeRequest,
+) -> Option<&'static str> {
+    app.with(|app| app.granted_permissions().level())?;
+    let registry = BridgeRegistry::new(registry_kind);
+    let method = assert_method(&registry, request).ok()?;
+    if method.wallet_method().is_some() {
+        return None;
+    }
+    // Asking now is refused for the same reason that adding it would be.
+    let ctx = BridgeContext {
+        app,
+        approved: None,
+    };
+    let refused = method.approval_request(ctx, request).err()?;
+    (refused.code == "permission_denied").then_some(
+        "You gave this app an access level, so this can't be added. Reject the request. To allow \
+         it, change the app's access and let it ask again.",
+    )
 }
 
 async fn process_shared(

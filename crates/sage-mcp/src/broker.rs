@@ -899,6 +899,35 @@ impl AgentBroker {
         Ok(pending.collect())
     }
 
+    /// Why approving would add nothing, if the user has stopped the agent from asking meanwhile. The
+    /// request keeps waiting, so the dialog can say so.
+    pub async fn check_may_add(&self, id: &str) -> Result<(), ResolveError> {
+        let token_hash = {
+            let requests = self.requests();
+            let mut waiting = requests.queue.iter().map(|pending| &pending.data);
+            match waiting.find(|ask| ask.record_id == id) {
+                Some(ask) if matches!(ask.work, Work::Grant(_)) => ask.token_hash.clone(),
+                _ => return Ok(()),
+            }
+        };
+        // What else could have changed is up to `resolve`.
+        let source = AgentCallerSource::new(self.0.store.clone(), token_hash);
+        let Ok(own) = source.agent().await else {
+            return Ok(());
+        };
+        if own.can_request_permissions {
+            return Ok(());
+        }
+        let why = match own.level {
+            Some(_) => "You gave this agent an access level",
+            None => "You stopped this agent from asking for more permissions",
+        };
+        Err(ResolveError::Invalid(format!(
+            "{why}, so this can't be added. Reject the request. To allow it, change the agent's \
+             access in Settings and let it ask again."
+        )))
+    }
+
     /// Applies what the user decided. An approved call runs in the background. A refused approval
     /// leaves the request waiting.
     pub fn resolve(&self, id: &str, decision: Decision) -> Result<(), ResolveError> {
