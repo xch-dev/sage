@@ -506,7 +506,7 @@ mod tests {
     use futures::StreamExt;
     use sage::Sage;
     use sage_api::Logout;
-    use sage_auth::{Capability, Gate, WalletScope};
+    use sage_auth::{AccessLevel, Capability, Gate, WalletScope};
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
     use tokio::{
@@ -517,7 +517,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AgentEdit, NoHost, agent, custom, grantable_capabilities, login, open_store, two_wallets,
+        AgentAccess, AgentEdit, NoHost, agent, custom, grantable_capabilities, login, open_store,
+        two_wallets,
     };
 
     const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -857,9 +858,13 @@ mod tests {
             let permissions: Value = serde_json::from_str(&permissions).unwrap();
             let (_, denied) = call_text(&f, &auth, &session, "get_version").await;
             let hint = denied.contains("request_permissions");
-            (permissions["canRequest"].clone(), hint)
+            (
+                permissions["level"].clone(),
+                permissions["canRequest"].clone(),
+                hint,
+            )
         };
-        assert_eq!(ask().await, (json!(false), false));
+        assert_eq!(ask().await, (json!(null), json!(false), false));
 
         let edit = AgentEdit {
             access: custom(&[], true),
@@ -868,7 +873,18 @@ mod tests {
         f.db.update_agent(&f.agent.id, &edit, f.agent.updated_at_ms)
             .await
             .unwrap();
-        assert_eq!(ask().await, (json!(true), true));
+        assert_eq!(ask().await, (json!(null), json!(true), true));
+
+        let level = AccessLevel::ReadOnly;
+        let agent = f.db.get_agent(&f.agent.id).await.unwrap().unwrap();
+        let edit = AgentEdit {
+            access: AgentAccess::Level { level },
+            ..agent.edit()
+        };
+        f.db.update_agent(&agent.id, &edit, agent.updated_at_ms)
+            .await
+            .unwrap();
+        assert_eq!(ask().await, (json!("readOnly"), json!(false), false));
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Capabilities and websites an app asks for, or the user approved.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AskedPermissions {
     pub capabilities: BTreeSet<UserBridgeCapability>,
     pub network_whitelist: BTreeSet<PermissionGrantNetworkTarget>,
@@ -118,16 +118,19 @@ impl PermissionChange {
     }
 }
 
-/// Adds what the app asked for and doesn't have, if the user approved it.
+/// Adds what the app asked for and doesn't have, if the dialog the user approved showed it.
 pub async fn grant_permissions(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
     asked: AskedPermissions,
-    approved: AskedPermissions,
+    approved: Option<&RustBridgeApprovalBody>,
 ) -> anyhow::Result<AppUpdateResult> {
     let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-    let change = PermissionChange::Add { asked, approved };
+    let change = PermissionChange::Add {
+        asked,
+        approved: AskedPermissions::approved(approved),
+    };
     apply_permission_change(app_handle, apps_state, &app, change).await
 }
 
@@ -147,7 +150,7 @@ pub async fn grant_capability(
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
     capability: UserBridgeCapability,
-    approved: AskedPermissions,
+    approved: Option<&RustBridgeApprovalBody>,
 ) -> anyhow::Result<GrantCapabilityOutcome> {
     let asked = AskedPermissions {
         capabilities: [capability].into(),
@@ -163,7 +166,7 @@ pub async fn grant_network_whitelist_entry(
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
     target: PermissionGrantNetworkTarget,
-    approved: AskedPermissions,
+    approved: Option<&RustBridgeApprovalBody>,
 ) -> anyhow::Result<GrantNetworkWhitelistOutcome> {
     let asked = AskedPermissions {
         network_whitelist: [target.clone()].into(),
@@ -355,6 +358,7 @@ async fn network_change_affects_current_network(
 mod tests {
     use std::{collections::BTreeMap, path::Path};
 
+    use sage_auth::AccessLevel;
     use tempfile::tempdir;
 
     use super::*;
@@ -651,8 +655,30 @@ mod tests {
 
     #[test]
     fn a_level_picked_while_an_app_waits_wins() {
-        let picked = SageGrantedPermissionsInput::at_level(sage_auth::AccessLevel::ReadOnly, []);
+        let picked = SageGrantedPermissionsInput::at_level(AccessLevel::ReadOnly, []);
         assert!(is_refused(ask(&picked, send_and_site()).1));
+
+        // With sending already allowed, the website alone is refused too.
+        let send = [UserBridgeCapability::WalletSendXch];
+        let picked = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, send);
+        assert!(is_refused(ask(&picked, send_and_site()).1));
+    }
+
+    #[tokio::test]
+    async fn saving_a_level_keeps_it() {
+        let dir = tempdir().unwrap();
+        let app = sample_app(dir.path(), "app-1").await;
+        let send = UserBridgeCapability::WalletSendXch;
+        let granted = app
+            .try_with(|app| {
+                SageGrantedPermissionsInput::at_level(AccessLevel::Transact, [send])
+                    .resolve(app.common().requested_permissions())
+            })
+            .unwrap();
+
+        let (_, saved) = preview_granted_permissions_update(&app, &granted).unwrap();
+        assert_eq!(saved.level(), Some(AccessLevel::Transact));
+        assert!(saved.has_capability(send));
     }
 
     #[tokio::test]

@@ -334,7 +334,8 @@ static TOOLS: &[AgentTool] = &[
     AgentTool {
         name: "get_permissions",
         description: "List the permissions agents can have, whether this agent has them, and \
-             whether the user approves each use.",
+             whether the user approves each use. If the user gave this agent an access level, it \
+             can't ask for more.",
         input_schema: no_params,
         kind: ToolKind::Permissions,
     },
@@ -614,9 +615,7 @@ impl From<Capability> for AgentCapabilityView {
             reveals_secrets: capability.reveals_secrets(),
             group: capability_group(capability),
             granted_by_default: is_default_capability(capability),
-            levels: (AccessLevel::ALL.iter().copied())
-                .filter(|level| level.capabilities().contains(&capability))
-                .collect(),
+            levels: AccessLevel::including(capability),
         }
     }
 }

@@ -610,6 +610,7 @@ impl ReopenAfterUpdate {
 mod tests {
     use std::collections::BTreeMap;
 
+    use sage_auth::AccessLevel;
     use semver::Version;
     use tempfile::tempdir;
 
@@ -617,8 +618,6 @@ mod tests {
         SnapshotDirCleanup, ensure_pending_update_matches_review, recovery_update_needs_review,
         resolve_updated_permissions,
     };
-    use sage_auth::AccessLevel;
-
     use crate::{
         SageAppCompatibility, SageAppManifestSageVersion, SageGrantedPermissions,
         SageGrantedPermissionsInput, SageRequestedCapabilities, SageRequestedNetworkPermissions,

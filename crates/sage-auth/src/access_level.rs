@@ -41,6 +41,13 @@ impl AccessLevel {
         capabilities
     }
 
+    pub fn including(capability: Capability) -> Vec<Self> {
+        let levels = Self::ALL.iter().copied();
+        levels
+            .filter(|level| level.capabilities().contains(&capability))
+            .collect()
+    }
+
     /// What a caller has whose level was saved when it gave `saved`. A read added to the level since
     /// then is included, but a new way to act isn't until the user saves the level again.
     pub fn held(self, saved: &BTreeSet<Capability>) -> BTreeSet<Capability> {

@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::request_capability_grant::{ensure_user_has_not_fixed_access, grant_failed};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -10,7 +9,8 @@ use crate::{
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools,
     PermissionGrantCapabilityApproval, PermissionGrantNetworkTarget, RustBridgeApprovalBody,
     RustBridgeApprovalRequest, RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
-    get_user_capability_definition, grant_permissions, parse_required_params,
+    ensure_user_has_not_fixed_access, get_user_capability_definition, grant_failed,
+    grant_permissions, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -218,7 +218,7 @@ impl BridgeMethod for AppRequestPermissionGrants {
             tools.host_state,
             &ctx.app.id(),
             asked,
-            AskedPermissions::approved(ctx.approved),
+            ctx.approved,
         )
         .await
         .map_err(|err| grant_failed("permissions", &err))?;
@@ -245,7 +245,14 @@ impl BridgeMethod for AppRequestPermissionGrants {
 
 #[cfg(test)]
 mod tests {
+    use sage_auth::AccessLevel;
+    use serde_json::json;
+
     use super::*;
+    use crate::{
+        AppRequestCapabilityGrant, AppRequestNetworkWhitelistGrant, SharedSageApp, app_asking_for,
+        bridge_request,
+    };
 
     fn target(host: &str) -> PermissionGrantNetworkTarget {
         PermissionGrantNetworkTarget {
@@ -317,5 +324,110 @@ mod tests {
         .expect_err("blank network id must be rejected");
 
         assert!(format!("{err:?}").contains("network id cannot be empty"));
+    }
+
+    /// Every way to ask for something new, with what it asks for.
+    fn requests() -> Vec<(
+        &'static dyn BridgeMethod,
+        serde_json::Value,
+        AskedPermissions,
+    )> {
+        let send = UserBridgeCapability::WalletSendXch;
+        let site = target("new.example.com");
+        let on_mainnet = PermissionGrantNetworkTarget {
+            network_id: Some("mainnet".to_string()),
+            ..site.clone()
+        };
+        let asks = |capabilities: &[_], sites: &[&PermissionGrantNetworkTarget]| AskedPermissions {
+            capabilities: capabilities.iter().copied().collect(),
+            network_whitelist: sites.iter().copied().cloned().collect(),
+        };
+        // The batch also asks for what the app has, which no dialog shows.
+        let batch = json!({
+            "capabilities": ["wallet.get_coins", "wallet.send_xch"],
+            "networkWhitelist": [target("held.example.com"), &site, &on_mainnet],
+        });
+        vec![
+            (
+                &AppRequestCapabilityGrant,
+                json!({ "capability": "wallet.send_xch" }),
+                asks(&[send], &[]),
+            ),
+            (
+                &AppRequestNetworkWhitelistGrant,
+                json!(site),
+                asks(&[], &[&site]),
+            ),
+            (
+                &AppRequestNetworkWhitelistGrant,
+                json!(on_mainnet),
+                asks(&[], &[&on_mainnet]),
+            ),
+            (
+                &AppRequestPermissionGrants,
+                batch,
+                asks(&[send], &[&site, &on_mainnet]),
+            ),
+        ]
+    }
+
+    fn dialog(
+        app: &SharedSageApp,
+        method: &dyn BridgeMethod,
+        params: &serde_json::Value,
+    ) -> Result<Option<RustBridgeApprovalBody>, &'static str> {
+        let ctx = BridgeContext {
+            app,
+            approved: None,
+        };
+        let request = method.approval_request(ctx, &bridge_request(method.name(), params));
+        match request {
+            Ok(request) => Ok(request.map(|request| request.body)),
+            Err(err) => Err(err.code),
+        }
+    }
+
+    #[test]
+    fn only_what_the_dialog_shows_counts_as_approved() {
+        let app = app_asking_for(None, &["held.example.com"], &["new.example.com"]);
+        for (method, params, shown) in requests() {
+            let body = dialog(&app, method, &params).unwrap().unwrap();
+            assert_eq!(AskedPermissions::approved(Some(&body)), shown, "{params}");
+        }
+
+        let other = RustBridgeApprovalBody::OpenExternalUrl {
+            url: "https://example.com".to_string(),
+        };
+        for body in [None, Some(&other)] {
+            assert_eq!(
+                AskedPermissions::approved(body),
+                AskedPermissions::default()
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_with_a_level_is_refused_before_any_dialog() {
+        let level = Some(AccessLevel::ReadOnly);
+        let app = app_asking_for(level, &["held.example.com"], &["new.example.com"]);
+        for (method, params, _) in requests() {
+            let refused = dialog(&app, method, &params).unwrap_err();
+            assert_eq!(refused, "permission_denied", "{params}");
+        }
+
+        // Asking for what it has still succeeds.
+        let held = target("held.example.com");
+        let batch = json!({ "capabilities": ["wallet.get_coins"], "networkWhitelist": [&held] });
+        let has: [(&dyn BridgeMethod, _); 3] = [
+            (
+                &AppRequestCapabilityGrant,
+                json!({ "capability": "wallet.get_coins" }),
+            ),
+            (&AppRequestNetworkWhitelistGrant, json!(held)),
+            (&AppRequestPermissionGrants, batch),
+        ];
+        for (method, params) in has {
+            assert!(dialog(&app, method, &params).unwrap().is_none(), "{params}");
+        }
     }
 }

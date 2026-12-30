@@ -116,7 +116,7 @@ export function AccessLevelEditor({
                     'flex items-start gap-3 p-3 transition-colors',
                     index > 0 ? 'border-t border-border' : '',
                     off
-                      ? 'cursor-not-allowed opacity-60'
+                      ? 'cursor-not-allowed'
                       : 'cursor-pointer hover:bg-muted/70',
                   ].join(' ')}
                 >
@@ -128,10 +128,17 @@ export function AccessLevelEditor({
                     disabled={off}
                     checked={level === option}
                     onChange={() => onLevelChange(option)}
-                    className='mt-0.5 h-4 w-4 shrink-0'
+                    className='mt-0.5 h-4 w-4 shrink-0 disabled:opacity-60'
                   />
                   <div className='min-w-0'>
-                    <div className='text-sm font-medium'>{labels[option]}</div>
+                    <div
+                      className={[
+                        'text-sm font-medium',
+                        off ? 'opacity-60' : '',
+                      ].join(' ')}
+                    >
+                      {labels[option]}
+                    </div>
                     <div
                       id={`${id}-${option}`}
                       className='text-sm text-muted-foreground'
@@ -143,10 +150,12 @@ export function AccessLevelEditor({
               );
             })}
           </div>
-          <p className='text-sm text-muted-foreground'>
-            {labels.fixed}
-            {replaces ? ` ${labels.replaces}` : null}
-          </p>
+          {level ? (
+            <p className='text-sm text-muted-foreground'>
+              {labels.fixed}
+              {replaces ? ` ${labels.replaces}` : null}
+            </p>
+          ) : null}
         </>
       ) : null}
     </div>

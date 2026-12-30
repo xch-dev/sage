@@ -1,0 +1,185 @@
+// @vitest-environment jsdom
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UpdateReviewBody } from './UpdateReviewBody';
+
+const { applyUpdate, closeSelf } = vi.hoisted(() => ({
+  applyUpdate: vi.fn(async (_params: unknown) => {}),
+  closeSelf: vi.fn(async () => {}),
+}));
+
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
+vi.mock('sage-system-app-sdk', async (original) => ({
+  ...(await original<object>()),
+  getSageSystemClient: async () => ({
+    appUpdate: { applyUpdate },
+    runtimeManager: { closeSelf },
+  }),
+}));
+
+const site = { scheme: 'https', host: 'example.com' };
+const flags = {
+  externallyObservable: false,
+  accessesSensitiveSecret: false,
+  requestableByApp: true,
+  userGrantable: true,
+};
+const definitions = [
+  {
+    key: 'wallet.get_contacts',
+    label: 'Read contacts',
+    description: 'Lists contacts.',
+    flags,
+    levels: ['readOnly', 'transact'],
+  },
+  {
+    key: 'wallet.send_xch',
+    label: 'Send XCH',
+    description: 'Sends XCH.',
+    flags,
+    levels: ['transact'],
+  },
+];
+
+type Network = {
+  whitelist: (typeof site)[];
+  whitelistByNetwork: Record<string, (typeof site)[]>;
+};
+const nowhere: Network = { whitelist: [], whitelistByNetwork: {} };
+
+/** An app whose update also needs `required`. */
+function review({
+  required = 'wallet.get_contacts',
+  level = 'readOnly' as string | null,
+  has = nowhere,
+  adds = nowhere,
+}) {
+  const manifest = {
+    name: 'Test app',
+    permissions: {
+      capabilities: { required: [required], optional: [] },
+      network: { whitelist: { required: [], optional: [] } },
+    },
+  };
+  const app = {
+    common: {
+      identity: { id: 'app' },
+      activeSnapshot: { manifest },
+      grantedPermissions: { level, capabilities: [], network: has },
+    },
+    pendingUpdate: {
+      level,
+      manifest,
+      manifestHash: 'hash',
+      decision: {
+        kind: 'review',
+        requiredUserGrantableCapabilities: [required],
+        requiredNetworkWhitelist: adds.whitelist,
+        requiredNetworkWhitelistByNetwork: adds.whitelistByNetwork,
+      },
+    },
+  };
+  return {
+    definitions,
+    updateContext: {
+      target: { kind: 'installed', app },
+      preview: { manifest: { kind: 'full', manifest } },
+      compatibility: null,
+    },
+  };
+}
+
+const show = (options: Parameters<typeof review>[0]) =>
+  render(<UpdateReviewBody state={review(options)} onReload={vi.fn()} />);
+const confirmButton = () =>
+  screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm update' });
+
+let contentHeight = 100;
+
+beforeEach(() => {
+  contentHeight = 100;
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100);
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(
+    () => contentHeight,
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+describe('UpdateReviewBody', () => {
+  const warning = /can also contact websites/;
+
+  it.each<[string, Parameters<typeof review>[0], boolean]>([
+    ['no website', {}, false],
+    ['a website it has', { has: { ...nowhere, whitelist: [site] } }, true],
+    ['a new website', { adds: { ...nowhere, whitelist: [site] } }, true],
+    [
+      'a website it has on one network',
+      { has: { ...nowhere, whitelistByNetwork: { mainnet: [site] } } },
+      true,
+    ],
+    [
+      'a website, but no level',
+      { level: null, has: { ...nowhere, whitelist: [site] } },
+      false,
+    ],
+  ])('warns an app with a level about websites: %s', (_, options, warns) => {
+    show(options);
+    expect(screen.queryByText(warning) !== null).toBe(warns);
+  });
+
+  it('keeps the level when the update fits it', async () => {
+    show({});
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(closeSelf).toHaveBeenCalled());
+    expect(applyUpdate).toHaveBeenCalledWith({
+      appId: 'app',
+      reviewedManifestHash: 'hash',
+      additionalGrantedPermissions: {
+        level: 'readOnly',
+        capabilities: ['wallet.get_contacts'],
+        network: nowhere,
+      },
+    });
+  });
+
+  it('waits for a new level, and until its summary has been seen', async () => {
+    show({
+      required: 'wallet.send_xch',
+      has: { ...nowhere, whitelist: [site] },
+    });
+    // Lets the check after the first paint run, so that only the level is missing.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(confirmButton().disabled).toBe(true);
+    expect(screen.queryByText(/can't ask for more/)).toBeNull();
+
+    contentHeight = 300;
+    fireEvent.click(screen.getByRole('radio', { name: 'Transact' }));
+    expect(screen.queryByText(/it gets: Send XCH\.$/)).not.toBeNull();
+    expect(screen.queryByText(warning)).not.toBeNull();
+    expect(screen.queryByText(/can't ask for more/)).not.toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+
+    const body = screen.getByRole('main');
+    body.scrollTop = 200;
+    fireEvent.scroll(body);
+    expect(confirmButton().disabled).toBe(false);
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(applyUpdate).toHaveBeenCalled());
+    expect(applyUpdate.mock.lastCall).toMatchObject([
+      { additionalGrantedPermissions: { level: 'transact' } },
+    ]);
+  });
+});

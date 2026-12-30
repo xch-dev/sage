@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AccessRefused, AskedPermissions, BridgeApprovalRequestResult, BridgeContext,
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, BridgeTools,
-    GrantCapabilityOutcome, RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest,
-    UserBridgeCapability, get_user_capability_definition, grant_capability, parse_required_params,
+    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, GrantCapabilityOutcome,
+    RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability,
+    ensure_user_has_not_fixed_access, get_user_capability_definition, grant_capability,
+    grant_failed, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -26,22 +27,6 @@ pub struct RequestCapabilityGrantResult {
     pub already_granted: Option<bool>,
     pub capability: UserBridgeCapability,
     pub full_granted_capabilities: Vec<UserBridgeCapability>,
-}
-
-pub(super) fn ensure_user_has_not_fixed_access(
-    ctx: &BridgeContext<'_>,
-) -> Result<(), BridgeMethodHandleError> {
-    ctx.app
-        .with(|app| app.granted_permissions().ensure_app_may_add())
-        .map_err(|err| BridgeMethodHandleError::new("permission_denied", err.to_string()))
-}
-
-/// Says why a permission the user approved couldn't be added.
-pub(super) fn grant_failed(what: &str, err: &anyhow::Error) -> BridgeMethodHandleError {
-    if err.is::<AccessRefused>() {
-        return BridgeMethodHandleError::new("permission_denied", err.to_string());
-    }
-    BridgeMethodHandleError::internal_error(format!("failed to grant requested {what}: {err}"))
 }
 
 fn ensure_capability_requestable_by_app(
@@ -113,7 +98,7 @@ impl BridgeMethod for AppRequestCapabilityGrant {
             tools.host_state,
             &ctx.app.id(),
             params.capability,
-            AskedPermissions::approved(ctx.approved),
+            ctx.approved,
         )
         .await
         {

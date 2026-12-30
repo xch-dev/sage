@@ -51,7 +51,12 @@ function groupTitle(group: AgentCapabilityGroup): string {
 }
 
 export function accessLevelLabel(level: AccessLevel): string {
-  return level === 'readOnly' ? t`Read only` : t`Transact`;
+  switch (level) {
+    case 'readOnly':
+      return t`Read only`;
+    case 'transact':
+      return t`Transact`;
+  }
 }
 
 export function AgentPermissionsPanel({

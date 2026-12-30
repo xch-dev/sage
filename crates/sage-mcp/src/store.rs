@@ -904,6 +904,7 @@ mod tests {
         let mut expected = agent_level_capabilities(AccessLevel::ReadOnly);
         expected.insert(Capability::WalletSignMessage);
         assert_eq!(older.capabilities, expected);
+        assert!(!older.can_request_permissions);
 
         let unknown = set("\"everything\"").await;
         assert_eq!(unknown.capabilities, BTreeSet::new());

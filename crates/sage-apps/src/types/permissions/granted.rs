@@ -580,6 +580,9 @@ mod tests {
             r#"{"level":"readOnly","capabilities":["wallet.get_wallet","wallet.send_xch"]}"#;
         let forged = serde_json::from_str(forged).unwrap();
         assert!(SageGrantedPermissions::from_requested_and_granted(&app, forged).is_err());
+        // A level this version doesn't know never turns into having no level.
+        let unknown = r#"{"level":"everything","capabilities":["wallet.get_wallet"]}"#;
+        assert!(serde_json::from_str::<SageGrantedPermissions>(unknown).is_err());
 
         let needs_send = requested(&[WalletSendXch], &[]);
         assert!(at(&needs_send, AccessLevel::ReadOnly, &[WalletSendXch]).is_err());

@@ -100,6 +100,10 @@ export function UpdateReviewBody({ state, onReload }: any) {
         : required;
     }, [pendingUpdate, level, needsNewLevel, state.definitions]);
 
+  const contactsWebsites =
+    reachesWebsites(additionalGrantedPermissions.network) ||
+    reachesWebsites(installedApp?.common.grantedPermissions.network);
+
   async function close() {
     const client = await getSageSystemClient();
     await client.runtimeManager.closeSelf();
@@ -263,9 +267,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
           capabilityDefinitions={state.definitions}
         />
 
-        {currentLevel !== null &&
-        !needsNewLevel &&
-        reachesWebsites(additionalGrantedPermissions.network) ? (
+        {currentLevel !== null && !needsNewLevel && contactsWebsites ? (
           <WebsiteWarning />
         ) : null}
 
@@ -292,12 +294,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
                 ]}
                 held={additionalGrantedPermissions.capabilities}
                 capabilityDefinitions={state.definitions}
-                contactsWebsites={
-                  reachesWebsites(additionalGrantedPermissions.network) ||
-                  reachesWebsites(
-                    installedApp?.common.grantedPermissions.network,
-                  )
-                }
+                contactsWebsites={contactsWebsites}
               />
             ) : null}
           </div>

@@ -1,14 +1,14 @@
-use super::request_capability_grant::{ensure_user_has_not_fixed_access, grant_failed};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AskedPermissions, BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeTools, GrantNetworkWhitelistOutcome,
     PermissionGrantNetworkTarget, RustBridgeApprovalBody, RustBridgeApprovalRequest,
     RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
-    grant_network_whitelist_entry, parse_required_params,
+    ensure_user_has_not_fixed_access, grant_failed, grant_network_whitelist_entry,
+    parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -60,19 +60,12 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
     ) -> BridgeApprovalRequestResult {
         let params: RequestNetworkWhitelistGrantParams = parse_required_params(self, request)?;
 
-        let already_granted = ctx.app.with(|app| {
-            let network = app.granted_permissions().network();
+        let target = PermissionGrantNetworkTarget {
+            entry: params.entry,
+            network_id: params.network_id,
+        };
 
-            match params.network_id.as_deref() {
-                Some(network_id) => network
-                    .whitelist_by_network()
-                    .get(network_id)
-                    .is_some_and(|entries| entries.contains(&params.entry)),
-                None => network.whitelist_iter().any(|entry| entry == &params.entry),
-            }
-        });
-
-        if already_granted {
+        if (ctx.app).with(|app| app.granted_permissions().has_network_target(&target)) {
             return Ok(None);
         }
 
@@ -80,8 +73,8 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
 
         Ok(Some(RustBridgeApprovalRequest {
             body: RustBridgeApprovalBody::NetworkWhitelistGrant {
-                entry: params.entry,
-                network_id: params.network_id,
+                entry: target.entry,
+                network_id: target.network_id,
             },
         }))
     }
@@ -102,7 +95,7 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
                 entry: params.entry,
                 network_id: params.network_id.clone(),
             },
-            AskedPermissions::approved(ctx.approved),
+            ctx.approved,
         )
         .await;
 

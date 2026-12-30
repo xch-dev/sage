@@ -3,9 +3,9 @@ use serde::Serialize;
 use specta::Type;
 
 use crate::{
-    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageGrantedPermissionsInput,
-    SageNetworkWhitelistEntry, SageRequestedPermissions, UserBridgeCapability,
-    UserSageAppPendingUpdate, get_user_capability_definition,
+    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageNetworkWhitelistEntry,
+    SageRequestedPermissions, UserBridgeCapability, UserSageAppPendingUpdate,
+    get_user_capability_definition,
 };
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -63,7 +63,6 @@ impl UserSageAppPendingUpdateDecisionView {
         active_grants: &SageGrantedPermissions,
         pending_permissions: &SageRequestedPermissions,
     ) -> Self {
-        let kept = SageGrantedPermissionsInput::from((active_grants, pending_permissions));
         let required_user_grantable_capabilities = pending_permissions
             .capabilities()
             .required()
@@ -73,7 +72,7 @@ impl UserSageAppPendingUpdateDecisionView {
                     .flags()
                     .user_grantable()
             })
-            .filter(|capability| !kept.has_capability(*capability))
+            .filter(|capability| !active_grants.has_capability(*capability))
             .collect::<Vec<_>>();
 
         let required_network_whitelist = pending_permissions

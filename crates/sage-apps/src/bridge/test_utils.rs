@@ -96,6 +96,39 @@ pub(crate) fn sage_app_at_level(
     installed_app(requested, granted)
 }
 
+/// An app that can read coins and `sites`, and asks for sending and `more_sites` too.
+pub(crate) fn app_asking_for(
+    level: Option<AccessLevel>,
+    sites: &[&str],
+    more_sites: &[&str],
+) -> SharedSageApp {
+    let entries = |hosts: &[&str]| -> Vec<_> {
+        let entry = |host: &&str| SageNetworkWhitelistEntry::new("https", *host).unwrap();
+        hosts.iter().map(entry).collect()
+    };
+    let read = UserBridgeCapability::WalletGetCoins;
+    let on_mainnet = SageRequestedNetworkWhitelist::new([], entries(more_sites));
+    let requested = SageRequestedPermissions::new(
+        SageRequestedNetworkPermissions::new(
+            entries(sites),
+            entries(more_sites),
+            [("mainnet".to_string(), on_mainnet)],
+        )
+        .unwrap(),
+        SageRequestedCapabilities::new([], [read, UserBridgeCapability::WalletSendXch]),
+    )
+    .unwrap();
+    let granted = SageGrantedPermissions::with_level(
+        &requested,
+        level,
+        [read],
+        entries(sites),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    SharedSageApp::new(installed_app(requested, granted))
+}
+
 fn installed_app(requested: SageRequestedPermissions, granted: SageGrantedPermissions) -> SageApp {
     let manifest = SageAppPackageManifest::try_from(SageAppPackageManifestParts {
         manifest_version: SageAppManifestVersion(0),

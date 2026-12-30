@@ -131,10 +131,6 @@ impl SageGrantedPermissionsInput {
         .resolve(requested)
     }
 
-    pub(crate) fn has_capability(&self, capability: UserBridgeCapability) -> bool {
-        self.capabilities.contains(&capability)
-    }
-
     fn with_additional(mut self, additional: SageGrantedPermissionsInput) -> Self {
         self.capabilities.extend(additional.capabilities);
 
@@ -203,11 +199,7 @@ impl From<CapabilityDefinition<UserBridgeCapability>> for SageAppCapabilityDefin
             label: definition.label().to_string(),
             description: definition.description().to_string(),
             flags: definition.flags().into(),
-            levels: definition.capability().shared_capability().map(|_| {
-                (AccessLevel::ALL.iter().copied())
-                    .filter(|level| definition.capability().is_in_level(*level))
-                    .collect()
-            }),
+            levels: (definition.capability().shared_capability()).map(AccessLevel::including),
         }
     }
 }
@@ -215,11 +207,10 @@ impl From<CapabilityDefinition<UserBridgeCapability>> for SageAppCapabilityDefin
 /// What the app keeps when its manifest changes, before the user agrees to anything new.
 impl From<(&SageGrantedPermissions, &SageRequestedPermissions)> for SageGrantedPermissionsInput {
     fn from((granted, requested): (&SageGrantedPermissions, &SageRequestedPermissions)) -> Self {
-        let capabilities: BTreeSet<_> = granted
+        let capabilities = granted
             .capabilities()
             .copied()
-            .filter(|capability| requested.capabilities().is_allowed(*capability))
-            .collect();
+            .filter(|capability| requested.capabilities().is_allowed(*capability));
 
         let network_whitelist = granted
             .network()
@@ -264,6 +255,29 @@ impl From<(&SageGrantedPermissions, &SageRequestedPermissions)> for SageGrantedP
         Self {
             level: granted.level(),
             ..Self::new(capabilities, network_whitelist, whitelist_by_network)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use UserBridgeCapability::*;
+
+    use super::*;
+    use crate::get_user_capability_definition;
+
+    #[test]
+    fn a_definition_lists_the_levels_that_include_it() {
+        for (capability, levels) in [
+            (WalletGetCoins, Some(AccessLevel::ALL)),
+            (WalletSendXch, Some([AccessLevel::Transact].as_slice())),
+            // Not in any level, which isn't the same as a level leaving the choice to the user.
+            (WalletGetSecretKey, Some([].as_slice())),
+            (StoragePersistentWebview, None),
+        ] {
+            let definition = get_user_capability_definition(capability);
+            let view = SageAppCapabilityDefinitionView::from(definition);
+            assert_eq!(view.levels.as_deref(), levels, "{capability:?}");
         }
     }
 }

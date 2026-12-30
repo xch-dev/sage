@@ -456,15 +456,23 @@ async fn apps_and_agents_ask_the_user_the_same() {
 async fn holding_everything_does_not_skip_the_user() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
-    let everything = sage_mcp::grantable_capabilities().into_iter().collect();
-    both.grant_agent(everything, WalletScope::AllWallets).await;
-    for (name, params) in requests() {
-        if NOT_FOR_AGENTS.contains(&name) {
-            continue;
+    let everything = AgentAccess::Custom {
+        capabilities: sage_mcp::grantable_capabilities().into_iter().collect(),
+        can_request_permissions: false,
+    };
+    let level = AgentAccess::Level {
+        level: AccessLevel::Transact,
+    };
+    for access in [level, everything] {
+        both.set_agent_access(access, WalletScope::AllWallets).await;
+        for (name, params) in requests() {
+            if NOT_FOR_AGENTS.contains(&name) {
+                continue;
+            }
+            let (call, pending) = both.ask(name, &params).await;
+            both.broker.resolve(&pending.id, Decision::Reject).unwrap();
+            assert_eq!(call.await.unwrap().unwrap_err().0, "user_denied", "{name}");
         }
-        let (call, pending) = both.ask(name, &params).await;
-        both.broker.resolve(&pending.id, Decision::Reject).unwrap();
-        assert_eq!(call.await.unwrap().unwrap_err().0, "user_denied", "{name}");
     }
 
     // An app may ignore some of these, but an agent would take silence for agreement.
