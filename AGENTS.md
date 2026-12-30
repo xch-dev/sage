@@ -5,6 +5,18 @@ If a PR changes how the UI looks or behaves, embed actual screenshots of each af
 - Capture the running UI in an isolated test environment. Use `pnpm sandbox` when it [supports the affected state](docs/sandbox.md#what-doesnt-work). Use only disposable test wallets and simulated data. Never upload images containing secrets, recovery phrases, or personal information.
 - For existing UI, pair **Before** from the PR base with **After** from the PR head. Match the state, data, theme, and window size. For a new screen or state with no equivalent on the base, show **After** alone.
 
+# User-facing text
+
+- Use the Oxford comma in lists of three or more: "coins, outputs, and raw data".
+- Use title case for buttons, menu items, titles, and short labels of fields, switches, and values:
+  "Copy Address", "Network Fee". Use sentence case for everything else, such as tooltips,
+  placeholders, and any title or label that is a full sentence or a question: "Cancel offer?".
+- A short description under a title is one phrase with no period. If it needs two sentences,
+  punctuate both.
+- Prefer the plain, familiar word: "Back", not "See the words again".
+- A copy button that stays on screen shows that it worked for a moment (`useCopied`). Only menu
+  items, which close, show a toast.
+
 # Concurrent agent builds
 
 On macOS and Linux, run finite, heavy work from the repo root with

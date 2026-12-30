@@ -309,8 +309,8 @@ export function ContactsView() {
             onChange={(event) => setSearch(event.target.value)}
             placeholder={
               xchandlesEnabled
-                ? t`Search by name, note, handle or address`
-                : t`Search by name, note or address`
+                ? t`Search by name, note, handle, or address`
+                : t`Search by name, note, or address`
             }
             aria-label={t`Search contacts`}
             className='pl-8'
@@ -553,7 +553,7 @@ function ContactRow({
           <div className='min-w-0 flex-1 text-xs'>
             {contact.kind === 'handle' && (
               <span className='text-muted-foreground'>
-                <Trans>Last verified address</Trans>{' '}
+                <Trans>Last Verified Address</Trans>{' '}
               </span>
             )}
             <span className='font-mono break-all'>{contact.address}</span>

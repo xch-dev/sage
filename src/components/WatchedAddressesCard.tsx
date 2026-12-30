@@ -120,7 +120,7 @@ export function WatchedAddressesCard() {
         <div className='flex flex-col gap-2'>
           <Textarea
             className='resize-none h-20'
-            placeholder={t`Addresses to watch, separated by spaces, commas or new lines`}
+            placeholder={t`Addresses to watch, separated by spaces, commas, or new lines`}
             aria-label={t`Addresses to watch`}
             value={input}
             onChange={(event) => setInput(event.target.value)}

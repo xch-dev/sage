@@ -1,3 +1,4 @@
+import { CopyTextButton } from '@/components/CopyButton';
 import { commands, SpendBundleJson, TransactionSummary } from '@/bindings';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
@@ -9,16 +10,11 @@ import {
 } from '@/lib/spendBundle';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import {
-  AlertCircleIcon,
-  CheckCircleIcon,
-  CopyIcon,
-  PenLineIcon,
-} from 'lucide-react';
+import { AlertCircleIcon, CheckCircleIcon, PenLineIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { AdvancedTransactionSummary } from '../AdvancedTransactionSummary';
+import { ActionBar } from '../PageLayout';
+import { TransactionReview } from '../TransactionReview';
 import { ReadOnlyButton } from '../ReadOnlyButton';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Badge } from '../ui/badge';
@@ -27,7 +23,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
@@ -164,20 +159,6 @@ export function ImportSpendBundleDialog({
     }
   };
 
-  const copy = async () => {
-    if (!spendBundle) return;
-
-    try {
-      await writeText(stringifySpendBundle(spendBundle));
-      toast.success(t`Spend bundle copied to clipboard`);
-    } catch (error) {
-      addError({
-        kind: 'internal',
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
   const submit = async () => {
     if (!spendBundle) return;
 
@@ -242,7 +223,7 @@ export function ImportSpendBundleDialog({
               )}
             </div>
 
-            <AdvancedTransactionSummary summary={summary} />
+            <TransactionReview summary={summary} source='external' />
 
             {confirmUnsigned && (
               <Alert variant='warning'>
@@ -277,7 +258,7 @@ export function ImportSpendBundleDialog({
               <Alert variant='destructive'>
                 <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
                 <AlertTitle>
-                  <Trans>Invalid spend bundle</Trans>
+                  <Trans>Invalid Spend Bundle</Trans>
                 </AlertTitle>
                 <AlertDescription className='break-all'>
                   {parseError}
@@ -287,7 +268,7 @@ export function ImportSpendBundleDialog({
           </div>
         )}
 
-        <DialogFooter className='gap-2 sm:gap-0 flex-wrap'>
+        <ActionBar>
           {spendBundle && summary ? (
             <>
               <Button
@@ -297,14 +278,13 @@ export function ImportSpendBundleDialog({
               >
                 <Trans>Back</Trans>
               </Button>
-              <Button
+              <CopyTextButton
                 variant='outline'
-                onClick={copy}
+                value={stringifySpendBundle(spendBundle)}
                 disabled={pending !== null}
               >
-                <CopyIcon className='h-4 w-4 mr-1' aria-hidden='true' />
                 <Trans>Copy</Trans>
-              </Button>
+              </CopyTextButton>
               <ReadOnlyButton
                 variant='outline'
                 requiresSigning
@@ -356,7 +336,7 @@ export function ImportSpendBundleDialog({
               </LoadingButton>
             </>
           )}
-        </DialogFooter>
+        </ActionBar>
       </DialogContent>
     </Dialog>
   );

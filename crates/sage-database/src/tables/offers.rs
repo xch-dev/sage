@@ -860,6 +860,7 @@ mod tests {
 
         let mut tx = db.tx().await.unwrap();
         tx.insert_partial_offer(&PartialOfferRow {
+            claw_back_coin_id: None,
             offer_id: Bytes32::new([id; 32]),
             coin_id: None,
             offered_asset: asset(offered),

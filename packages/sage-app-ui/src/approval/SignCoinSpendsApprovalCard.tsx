@@ -1,7 +1,7 @@
 import { FileSignature } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
-import { formatMojos } from './fee';
+import { formatMojos, formatXch } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
 
 interface Props {
@@ -35,6 +35,10 @@ function assetAmount(asset: Asset | null, amount: string | number) {
 
 type Input = Props['approval']['summary']['inputs'][number];
 type Output = Input['outputs'][number];
+
+function isXch(asset: Input['asset']) {
+  return asset?.kind === 'token' && !asset.assetId;
+}
 
 function Warning({ children }: { children: ReactNode }) {
   return (
@@ -149,6 +153,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const xchAmount = (mojos: string | number) =>
     `${formatMojos(BigInt(mojos), 12)} ${approval.ticker}`;
   const spentCoinIds = new Set(summary.inputs.map((input) => input.coinId));
+  const unidentifiedCoinIds = new Set(
+    summary.unidentified.map((coin) => coin.coinId),
+  );
+  const xchTicker = approval.ticker;
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -197,6 +205,57 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             </Warning>
           </>
         ) : null}
+        {summary.unidentified.length > 0 ? (
+          <Warning>
+            Sage can&apos;t identify the following, so it could be worth more
+            than the {xchTicker} shown. Coins that Sage doesn&apos;t recognize
+            can be tokens, NFTs, or anything else. Only approve this if you know
+            what they are.
+          </Warning>
+        ) : null}
+        {summary.unidentified.length > 3 ? (
+          <ApprovalDetailRow
+            label='Unidentified coins'
+            value={summary.unidentified.length}
+          />
+        ) : null}
+        {summary.unidentified.length > 0 ? (
+          <ul
+            className={`space-y-2 ${summary.unidentified.length > 3 ? 'max-h-52 overflow-y-auto pr-1' : ''}`}
+            tabIndex={summary.unidentified.length > 3 ? 0 : undefined}
+          >
+            {summary.unidentified.map(({ coinId, amount }) => (
+              <li key={coinId} className='space-y-1'>
+                <ApprovalDetailRow
+                  label={xchTicker}
+                  value={formatXch(amount)}
+                />
+                <ApprovalDetailRow
+                  label='Coin ID'
+                  value={coinId}
+                  mono
+                  breakAll
+                />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {summary.unaccounted.length > 0 ? (
+          <Warning>
+            If you approve this, you could lose the following. It isn&apos;t
+            certain where it goes.
+          </Warning>
+        ) : null}
+        {summary.unaccounted.map(({ asset, amount }) => (
+          <div key={asset?.assetId ?? 'xch'} className='space-y-1'>
+            <ApprovalDetailRow
+              label={assetLabel(asset)}
+              value={assetAmount(asset, amount)}
+              breakAll
+            />
+            <AssetDetails asset={asset} />
+          </div>
+        ))}
       </div>
 
       <div className='space-y-3'>
@@ -206,7 +265,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             className='space-y-2 rounded-xl border bg-background/70 p-3'
           >
             <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
-              Input {inputIndex + 1} · {assetLabel(input.asset)}
+              Input {inputIndex + 1} ·{' '}
+              {isXch(input.asset) && unidentifiedCoinIds.has(input.coinId)
+                ? 'Unidentified'
+                : assetLabel(input.asset)}
             </div>
             <ApprovalDetailRow
               label='Amount'

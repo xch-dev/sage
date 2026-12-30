@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { WalletInfo, WalletKind } from '@/bindings';
-import { splitAddresses, watchedAddresses } from './walletKind';
+import { KeyInfo, WalletInfo, WalletKind } from '@/bindings';
+import { splitAddresses, walletAccess, watchedAddresses } from './walletKind';
 
 function wallet(kind: WalletKind): WalletInfo {
   return {
@@ -19,6 +19,23 @@ describe('wallet kinds', () => {
     expect(
       watchedAddresses(wallet({ watch: { addresses: ['xch1a', 'xch1b'] } })),
     ).toEqual(['xch1a', 'xch1b']);
+  });
+
+  it('tells wallets that can sign from cold and watch wallets', () => {
+    const key = (has_secrets: boolean): KeyInfo => ({
+      fingerprint: 1,
+      kind: 'bls',
+      public_key: '',
+      has_secrets,
+    });
+
+    expect(walletAccess(wallet('bls'), key(true))).toBe('signing');
+    expect(walletAccess(wallet('bls'), key(false))).toBe('cold');
+    expect(walletAccess(wallet('bls'), null)).toBe('cold');
+    expect(walletAccess(wallet('bls'), undefined)).toBeNull();
+    expect(
+      walletAccess(wallet({ watch: { addresses: ['xch1a'] } }), undefined),
+    ).toBe('watch');
   });
 
   it('splits pasted addresses', () => {

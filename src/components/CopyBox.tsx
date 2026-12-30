@@ -12,7 +12,6 @@ interface CopyBoxProps {
   truncate?: boolean;
   truncateMiddle?: boolean;
   inputRef?: React.RefObject<HTMLInputElement>;
-  onCopy?: () => void;
   id?: string;
   'aria-label'?: string;
   'aria-describedby'?: string;
@@ -118,7 +117,6 @@ export function CopyBox(props: CopyBoxProps) {
       />
       <CopyButton
         value={props.value}
-        onCopy={props.onCopy}
         className='relative rounded-l-none! border-l-0! -ml-px inline-flex items-center justify-center h-9 w-9 rounded-r-md border border-input bg-background text-foreground shadow-button hover:bg-accent hover:text-accent-foreground '
         aria-label={t`Copy ${copyValue}`}
       />

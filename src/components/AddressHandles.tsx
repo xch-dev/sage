@@ -136,11 +136,7 @@ export function AddressHandles({
             <span className='font-mono text-xs break-all text-muted-foreground'>
               {address}
             </span>
-            <CopyButton
-              value={address}
-              className='h-4 w-4 shrink-0'
-              onCopy={() => toast.success(t`Address copied to clipboard`)}
-            />
+            <CopyButton value={address} className='h-4 w-4 shrink-0' />
           </div>
         </div>
 
@@ -246,7 +242,7 @@ function HandleDetails({ record }: { record: HandleRecord }) {
           ) : (
             <RefreshCwIcon className='mr-1 h-3 w-3' aria-hidden />
           )}
-          <Trans>Verify again</Trans>
+          <Trans>Verify Again</Trans>
         </Button>
       )}
     </div>

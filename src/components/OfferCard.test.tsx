@@ -11,6 +11,7 @@ import { OfferCard } from './OfferCard';
 vi.mock('@/bindings', () => ({
   commands: { getCats: async () => ({ cats: [] }) },
 }));
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 vi.mock('@/hooks/useNetwork', () => ({
   useNetwork: () => ({ isTestnet: true }),
 }));

@@ -44,7 +44,10 @@ vi.mock('@/hooks/useErrors', () => ({
 vi.mock('@/components/TokenOptions', () => ({ TokenOptions: () => null }));
 vi.mock('@/components/TokenGridView', () => ({ TokenGridView: () => null }));
 vi.mock('@/components/TokenListView', () => ({ TokenListView: () => null }));
-vi.mock('@/components/ReceiveAddress', () => ({ ReceiveAddress: () => null }));
+vi.mock('@/components/dialogs/ReceiveDialog', () => ({
+  ReceiveDialog: () => null,
+}));
+vi.mock('@/components/RecentActivity', () => ({ RecentActivity: () => null }));
 vi.mock('@/state', () => ({
   useWalletState: () => ({
     sync: {
@@ -60,14 +63,6 @@ vi.mock('@/hooks/useBiometric', () => ({ useBiometric: () => mocks }));
 const transaction = { summary: { fee: 0, inputs: [] }, coin_spends: [] };
 
 beforeEach(() => {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
   i18n.loadAndActivate({ locale: 'en', messages: {} });
   mocks.isReadOnly = false;
   mocks.allowUnsigned = false;
@@ -79,7 +74,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
   clearFeeRates();
   localStorage.clear();
   vi.resetAllMocks();
@@ -307,7 +301,7 @@ it('does not reuse a late signature after cancelling and preparing a new token',
   fill();
   fireEvent.click(button);
   await screen.findByText('Token Details');
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
   fireEvent.click(await screen.findByText('Sign Transaction'));
   await waitFor(() => expect(mocks.signCoinSpends).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByText('Cancel'));
@@ -317,7 +311,7 @@ it('does not reuse a late signature after cancelling and preparing a new token',
   await act(async () =>
     signature.resolve({ spend_bundle: { aggregated_signature: 'old' } }),
   );
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
   expect(screen.queryByText('Signed')).toBeNull();
   screen.getByText('Sign Transaction');
   expect(mocks.submitTransaction).not.toHaveBeenCalled();

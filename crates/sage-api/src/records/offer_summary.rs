@@ -26,6 +26,10 @@ pub struct PartialOfferSummary {
     /// The coin that holds what's left of the offer, unless it was used up or clawed back
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub coin_id: Option<String>,
+    /// The spent offer coin reclaimed on cancellation, when recorded in wallet history
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub claw_back_coin_id: Option<String>,
     /// Whether the terms are known and produce the coin's puzzle hash. An offer found on
     /// chain is unverified until it's imported or first filled, since anyone can create a
     /// coin that claims to be one. The amounts that depend on the terms are null until then.

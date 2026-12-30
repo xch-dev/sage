@@ -70,7 +70,7 @@ export function AddKeyDialog({ open, setOpen, onAdded }: AddKeyDialogProps) {
         <div className='flex flex-col gap-4'>
           <div className='flex flex-col gap-2'>
             <Label htmlFor={keyId}>
-              <Trans>Mnemonic or key</Trans>
+              <Trans>Mnemonic or Key</Trans>
             </Label>
             <Textarea
               id={keyId}
@@ -79,7 +79,7 @@ export function AddKeyDialog({ open, setOpen, onAdded }: AddKeyDialogProps) {
               autoCapitalize='off'
               autoComplete='off'
               spellCheck={false}
-              placeholder={t`Enter a mnemonic, secret key or public key`}
+              placeholder={t`Enter a mnemonic, secret key, or public key`}
               value={key}
               onChange={(event) => setKey(event.target.value)}
             />

@@ -59,6 +59,7 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
 
 /// What's known about a partial offer when it's summarized.
 struct PartialOfferState {
+    claw_back_coin_id: Option<Bytes32>,
     offered_asset: PartialOfferAsset,
     requested_asset: PartialOfferAsset,
     info: Option<PartialOfferInfo>,
@@ -357,6 +358,7 @@ impl Sage {
         // from the coin in the string onwards.
         let summary = self
             .partial_offer_summary(PartialOfferState {
+                claw_back_coin_id: None,
                 offered_asset: info.offered_asset,
                 requested_asset: info.requested_asset,
                 info: Some(info),
@@ -502,6 +504,7 @@ impl Sage {
 
         let summary = self
             .partial_offer_summary(PartialOfferState {
+                claw_back_coin_id: row.claw_back_coin_id,
                 offered_asset: row.offered_asset,
                 requested_asset: row.requested_asset,
                 info: row.info,
@@ -564,6 +567,7 @@ impl Sage {
             expiration_height: None,
             expiration_timestamp: info.and_then(|info| info.expiration),
             partial: Some(PartialOfferSummary {
+                claw_back_coin_id: state.claw_back_coin_id.map(hex::encode),
                 coin_id: state.current.map(|(coin, _)| hex::encode(coin.coin_id())),
                 is_verified: state.is_verified,
                 total_offered_amount: Amount::u64(state.total_offered_amount),

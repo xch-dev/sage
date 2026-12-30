@@ -159,7 +159,7 @@ export function TokenPicker({
                   />
                   <span className='flex min-w-0 flex-col'>
                     <span>
-                      <Trans>Request this asset ID</Trans>
+                      <Trans>Request This Asset ID</Trans>
                     </span>
                     <span className='truncate font-mono text-xs text-muted-foreground'>
                       {formatAddress(pastedAssetId, 8)}
@@ -237,7 +237,7 @@ export function TokenPicker({
                   className='w-full'
                   onClick={() => setLimit(limit + pageSize)}
                 >
-                  <Trans>Show more</Trans>
+                  <Trans>Show More</Trans>
                 </Button>
               </div>
             )}

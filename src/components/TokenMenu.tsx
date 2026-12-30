@@ -1,0 +1,106 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useNetwork } from '@/hooks/useNetwork';
+import { dexieAssetUrl } from '@/lib/urls';
+import { getAssetDisplayName, toDecimal } from '@/lib/utils';
+import { PricedTokenRecord } from '@/types/TokenViewProps';
+import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import {
+  CoinsIcon,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  MoreVertical,
+  RefreshCw,
+} from 'lucide-react';
+import { toast } from 'react-toastify';
+
+export interface TokenActionHandlers {
+  onRefreshInfo: (assetId: string) => void;
+  onToggleVisibility: (asset: PricedTokenRecord) => void;
+}
+
+/** What can be done with a token from the wallet page. */
+export function TokenMenu({
+  record,
+  actionHandlers,
+}: {
+  record: PricedTokenRecord;
+  actionHandlers: TokenActionHandlers;
+}) {
+  const { isTestnet } = useNetwork();
+  const assetId = record.asset_id;
+  const balance = toDecimal(record.balance, record.precision);
+  const name = getAssetDisplayName(record.name, record.ticker, 'token');
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant='ghost'
+          size='icon'
+          className='shrink-0'
+          aria-label={t`Options for ${name}`}
+        >
+          <MoreVertical className='h-4 w-4' aria-hidden='true' />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align='end'>
+        {assetId !== null && (
+          <>
+            <DropdownMenuItem
+              onClick={() => actionHandlers.onRefreshInfo(assetId)}
+            >
+              <RefreshCw className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>Refresh Info</Trans>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => actionHandlers.onToggleVisibility(record)}
+            >
+              {record.visible ? (
+                <EyeOff className='mr-2 h-4 w-4' aria-hidden='true' />
+              ) : (
+                <Eye className='mr-2 h-4 w-4' aria-hidden='true' />
+              )}
+              {record.visible ? <Trans>Hide</Trans> : <Trans>Show</Trans>}{' '}
+              <Trans>Asset</Trans>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                openUrl(dexieAssetUrl(assetId, isTestnet)).catch((error) => {
+                  toast.error(t`Failed to open dexie.space: ${error}`);
+                });
+              }}
+            >
+              <ExternalLink className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>View on dexie</Trans>
+            </DropdownMenuItem>
+            <CopyMenuItem
+              value={assetId}
+              message={t`Asset ID copied to clipboard`}
+            >
+              <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>Copy Asset ID</Trans>
+            </CopyMenuItem>
+          </>
+        )}
+        <CopyMenuItem
+          value={balance.toString()}
+          message={t`Balance copied to clipboard`}
+        >
+          <CoinsIcon className='mr-2 h-4 w-4' aria-hidden='true' />
+          <Trans>Copy Balance</Trans>
+        </CopyMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

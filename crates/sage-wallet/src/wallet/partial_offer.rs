@@ -447,6 +447,7 @@ impl Wallet {
         let mut tx = self.db.tx().await?;
 
         tx.insert_partial_offer(&PartialOfferRow {
+            claw_back_coin_id: None,
             offer_id,
             coin_id: Some(offer_id),
             offered_asset: info.offered_asset,

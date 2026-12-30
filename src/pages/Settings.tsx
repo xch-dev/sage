@@ -4,11 +4,9 @@ import Layout from '@/components/Layout';
 import { useInsets } from '@/contexts/SafeAreaContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import {
   ArrowLeftRightIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   DatabaseIcon,
   GlobeIcon,
@@ -58,7 +56,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'general',
       group: 'app',
       label: t`General`,
-      description: t`Language, currency and price lookups`,
+      description: t`Language, currency, and price lookups`,
       icon: SlidersHorizontalIcon,
       render: () => <GeneralSettings />,
     },
@@ -82,7 +80,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'transactions',
       group: 'app',
       label: t`Transactions`,
-      description: t`Fees, clawback, expiration and cold wallets`,
+      description: t`Fees, clawback, expiration, and cold wallets`,
       icon: ArrowLeftRightIcon,
       render: () => <TransactionSettings />,
     },
@@ -90,7 +88,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'network',
       group: 'app',
       label: t`Network & Sync`,
-      description: t`Network, peers and syncing`,
+      description: t`Network, peers, and syncing`,
       icon: GlobeIcon,
       render: () => <NetworkSettings />,
     },
@@ -108,7 +106,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'wallet',
       group: 'wallet',
       label: t`Wallet`,
-      description: t`Name, emoji, network, change address and wallet deletion`,
+      description: t`Name, emoji, network, change address, and wallet deletion`,
       icon: WalletIcon,
       render: (fingerprint) =>
         fingerprint !== null && <WalletSettings fingerprint={fingerprint} />,
@@ -117,7 +115,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'storage',
       group: 'wallet',
       label: t`Sync & Storage`,
-      description: t`Delta sync, derivation index, database and resync`,
+      description: t`Delta sync, derivation index, database, and resync`,
       icon: DatabaseIcon,
       render: (fingerprint) =>
         fingerprint !== null && (
@@ -128,7 +126,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'about',
       group: 'about',
       label: t`About`,
-      description: t`Version, updates, log level and logs`,
+      description: t`Version, updates, log level, and logs`,
       icon: InfoIcon,
       render: () => <AboutSettings />,
     },
@@ -190,15 +188,6 @@ export default function Settings() {
       >
         {activePage ? (
           <div className='flex flex-col gap-4'>
-            {/* The header's back button is hidden on mobile. */}
-            <button
-              type='button'
-              onClick={backToIndex}
-              className='md:hidden self-start flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground'
-            >
-              <ChevronLeftIcon className='h-4 w-4' aria-hidden='true' />
-              <Trans>Settings</Trans>
-            </button>
             {activePage.render(wallet?.fingerprint ?? null)}
           </div>
         ) : (

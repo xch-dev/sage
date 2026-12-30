@@ -10,6 +10,9 @@ import {
   unverifiedTrade,
 } from './TakeOfferAmounts';
 
+vi.mock('@/hooks/useErrors', () => ({
+  useErrors: () => ({ addError: vi.fn() }),
+}));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => vi.fn()),
 }));

@@ -8,6 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Assets } from './Assets';
 
 vi.mock('./AddressLabels', () => ({ AddressLabels: () => null }));
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });

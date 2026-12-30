@@ -7,26 +7,12 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useAddressContacts } from '@/hooks/useAddressContacts';
-import { handleTrust } from '@/lib/addressHandles';
-import { contactState } from '@/lib/contacts';
+import { contactNeedsWarning, contactState } from '@/lib/contacts';
 import { cn } from '@/lib/utils';
 import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { AlertTriangleIcon, UserIcon } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-
-/**
- * Whether a contact's label needs a warning. Address contacts are saved
- * addresses, so they never do. Handle contacts only label the address their
- * handle was last verified as resolving to, which may be out of date, or may
- * have changed hands since the user last used it.
- */
-function needsWarning(contact: ContactRecord): boolean {
-  return (
-    contact.kind === 'handle' &&
-    (!contact.resolution || handleTrust(contact.resolution) !== 'verified')
-  );
-}
+import { useInRouterContext, useNavigate } from 'react-router-dom';
 
 export interface AddressContactsProps {
   address: string | null | undefined;
@@ -47,13 +33,15 @@ export function AddressContacts({
   className,
 }: AddressContactsProps) {
   const contacts = useAddressContacts(address);
+  // WalletConnect requests are shown outside the router, over whatever page is open.
+  const canNavigate = useInRouterContext();
 
   if (!address || contacts.length === 0) return null;
 
   const [primary, ...others] = contacts;
   const name = primary.name;
   const count = others.length;
-  const warning = contacts.some(needsWarning);
+  const warning = contacts.some(contactNeedsWarning);
 
   return (
     <Popover>
@@ -109,13 +97,13 @@ export function AddressContacts({
           ))}
         </div>
 
-        <OpenContactsButton />
+        {canNavigate && <OpenContactsButton />}
       </PopoverContent>
     </Popover>
   );
 }
 
-/** Only rendered once the popover is open, inside the app's router. */
+/** Only works inside the app's router. */
 function OpenContactsButton() {
   const navigate = useNavigate();
 
@@ -143,7 +131,7 @@ function ContactDetails({ contact }: { contact: ContactRecord }) {
 
       {handle ? (
         <div className='text-muted-foreground'>
-          {needsWarning(contact) ? (
+          {contactNeedsWarning(contact) ? (
             <Trans>
               Saved as @{handle}. It may not resolve here anymore, so it will be
               verified again before you send to it.

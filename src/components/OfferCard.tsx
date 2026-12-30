@@ -1,3 +1,4 @@
+import { CopyButton } from '@/components/CopyButton';
 import { commands, OfferRecordStatus, OfferSummary } from '@/bindings';
 import { Assets } from '@/components/Assets';
 import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
@@ -25,7 +26,6 @@ import { platform } from '@tauri-apps/plugin-os';
 import {
   Calendar,
   Clock,
-  Copy,
   HandCoinsIcon,
   InfoIcon,
   RadioTower,
@@ -87,17 +87,6 @@ export function OfferCard({
     }
   };
 
-  const handleCopy = async () => {
-    if (!offer) return;
-
-    try {
-      await navigator.clipboard.writeText(offer);
-      toast.success(t`Offer copied to clipboard`);
-    } catch (error: unknown) {
-      toast.error(`${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-
   useEffect(() => {
     commands.getCats({}).then((data) => {
       const presence: CatPresence = {};
@@ -140,14 +129,11 @@ export function OfferCard({
             {offer && (
               <div className='flex items-center gap-2'>
                 {!isMobile && (
-                  <button
-                    type='button'
-                    onClick={handleCopy}
-                    className='flex items-center gap-2 px-3 py-1.5 rounded-md border hover:bg-accent w-fit'
-                    title={t`Copy offer`}
-                  >
-                    <Copy className='h-4 w-4' aria-hidden='true' />
-                  </button>
+                  <CopyButton
+                    value={offer}
+                    className='h-auto w-fit px-3 py-1.5'
+                    aria-label={t`Copy offer`}
+                  />
                 )}
                 {isMobile && (
                   <button

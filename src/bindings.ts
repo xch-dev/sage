@@ -3741,6 +3741,10 @@ export type PartialOfferSummary = {
  */
 coin_id: string | null; 
 /**
+ * The spent offer coin reclaimed on cancellation, when recorded in wallet history
+ */
+claw_back_coin_id?: string | null; 
+/**
  * Whether the terms are known and produce the coin's puzzle hash. An offer found on
  * chain is unverified until it's imported or first filled, since anyone can create a
  * coin that claims to be one. The amounts that depend on the terms are null until then.
@@ -4675,6 +4679,18 @@ cost?: number | null; inputs: TransactionInput[];
  */
 unguaranteed_payments?: TransactionInput[]; 
 /**
+ * What this wallet would sign away in a transaction that was made elsewhere, without it being
+ * certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
+ */
+unaccounted?: UnaccountedAsset[]; 
+/**
+ * The coins that this wallet would sign away in a transaction that was made elsewhere, or get
+ * from its options, although Sage can't identify what they are. The XCH in them might not be all
+ * that they're worth. A coin of a known asset is here as well if a signature for it isn't tied
+ * to its ID
+ */
+unidentified?: UnidentifiedCoin[]; 
+/**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
  */
@@ -4787,6 +4803,22 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
+/**
+ * A part of what this wallet's coins hold that could go anywhere
+ */
+export type UnaccountedAsset = { asset: Asset | null; 
+/**
+ * How much of the asset it is, which is 1 for an NFT, DID, or option
+ */
+amount: Amount }
+/**
+ * A coin that could be worth more than the XCH in it
+ */
+export type UnidentifiedCoin = { coin_id: string; 
+/**
+ * The amount of the coin itself, in mojos. It says nothing about what else it could be worth
+ */
+amount: Amount }
 export type Unit = { ticker: string; precision: number }
 /**
  * Update a `CAT` token's metadata and visibility
@@ -5110,7 +5142,17 @@ declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInp
 /**
  * The spends that seem to pay this wallet, although its signature doesn't insist on it.
  */
-unguaranteedPayments: WalletSignCoinSpendsApprovalInput[] }
+unguaranteedPayments: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * What this wallet would sign away without it being certain where that goes.
+ */
+unaccounted: WalletSignCoinSpendsApprovalUnaccounted[]; 
+/**
+ * The coins that could be worth more than the XCH in them, since Sage can't identify them.
+ */
+unidentified: WalletSignCoinSpendsApprovalUnidentified[] }
+export type WalletSignCoinSpendsApprovalUnaccounted = { asset: WalletSignCoinSpendsApprovalAsset | null; amount: WalletSignCoinSpendsAmount }
+export type WalletSignCoinSpendsApprovalUnidentified = { coinId: string; amount: WalletSignCoinSpendsAmount }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

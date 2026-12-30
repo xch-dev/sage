@@ -94,6 +94,8 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
           fee: '10000000',
           declaredFee: '10000000',
           unguaranteedPayments: [],
+          unidentified: [],
+          unaccounted: [],
           inputs: [
             {
               coinId: `0x${'1b'.repeat(32)}`,

@@ -34,6 +34,8 @@ pub struct SignedCoins {
     /// The coins with any other puzzle. It isn't known what's signed for these, or who else can
     /// spend them.
     pub open: HashSet<Bytes32>,
+    /// The ones, of any kind, with a signature that isn't tied to the coin's ID.
+    pub untied: HashSet<Bytes32>,
     /// What's needed from the wallet for all of them.
     signatures: SignatureCounts,
 }
@@ -117,11 +119,14 @@ impl Wallet {
                     .entry(signature_hash(&required))
                     .or_default() += 1;
 
+                if required.domain_string != Some(agg_sig_constants.me()) {
+                    signed.untied.insert(coin_id);
+                    continue;
+                }
+
                 // The puzzles of the wallet's own coins only need this kind of signature, and what
                 // it's for is always a hash.
-                if required.domain_string == Some(agg_sig_constants.me())
-                    && let Ok(message) = Bytes32::try_from(required.raw_message.as_ref())
-                {
+                if let Ok(message) = Bytes32::try_from(required.raw_message.as_ref()) {
                     messages.insert((public_key, message));
                 }
             }

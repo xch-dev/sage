@@ -2,20 +2,8 @@
 
 import { TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
-import { I18nProvider } from '@lingui/react';
-import { cleanup, render, screen } from '@testing-library/react';
-import { createElement } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  AdvancedTransactionSummary,
-  calculateTransaction,
-  groupSentAssets,
-} from './AdvancedTransactionSummary';
-
-vi.mock('@/state', () => ({
-  useWalletState: () => ({ sync: { unit: { ticker: 'XCH', precision: 12 } } }),
-}));
-vi.mock('./AddressLabels', () => ({ AddressLabels: () => null }));
+import { calculateTransaction, groupSentAssets } from './transactionSummary';
 
 const xch = { ticker: 'XCH', precision: 12 } as Unit;
 const asset = { asset_id: null, kind: 'token' };
@@ -34,39 +22,6 @@ beforeAll(() => {
 
 const notGuaranteed =
   "This payment isn't guaranteed. You might not receive it, even after you sign.";
-
-describe('AdvancedTransactionSummary', () => {
-  it('only warns about payments that are not guaranteed', () => {
-    const summary = {
-      fee: 5e11,
-      declared_fee: 0,
-      handles: [],
-      inputs: [input('own', 1e12, [output('change', 5e11)])],
-    } as unknown as TransactionSummary;
-    const show = (summary: TransactionSummary) =>
-      render(createElement(AdvancedTransactionSummary, { summary }), {
-        wrapper: ({ children }) =>
-          createElement(I18nProvider, { i18n }, children),
-      });
-
-    show(summary);
-    expect(screen.getAllByText('You')).toHaveLength(1);
-    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
-    expect(screen.queryByText(notGuaranteed)).toBeNull();
-    cleanup();
-
-    // Getting as much as the fee doesn't make up for it.
-    const unguaranteed_payments = [input('gift', 5e11, [output('paid', 5e11)])];
-    show({
-      ...summary,
-      unguaranteed_payments,
-    } as unknown as TransactionSummary);
-    expect(screen.getAllByText('You')).toHaveLength(2);
-    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
-    expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
-    cleanup();
-  });
-});
 
 describe('calculateTransaction', () => {
   it('does not report coins created and spent in the transaction as spent', () => {
@@ -129,8 +84,8 @@ describe('calculateTransaction', () => {
       const { created } = calculateTransaction(xch, summary);
 
       expect(created).toHaveLength(2);
-      expect(created[1].assetKey).toBe('xch');
-      expect(created[1].fungible?.mojos.toNumber()).toBe(5000);
+      expect(created[0].assetKey).toBe('xch');
+      expect(created[0].fungible?.mojos.toNumber()).toBe(5000);
     },
   );
 
@@ -151,10 +106,10 @@ describe('calculateTransaction', () => {
       expect(move(1, 1)).toEqual([['Singleton'], ['Singleton']]);
       expect(move(1, 500_000_000_001)).toEqual([
         ['Singleton'],
-        ['Singleton', '0.5 XCH'],
+        ['0.5 XCH', 'Singleton'],
       ]);
       expect(move(500_000_000_001, 1)).toEqual([
-        ['Singleton', '0.5 XCH'],
+        ['0.5 XCH', 'Singleton'],
         ['Singleton'],
       ]);
     },

@@ -7,7 +7,10 @@ use chia_wallet_sdk::{
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
     clvm_traits::{clvm_list, clvm_quote},
-    driver::{ClawbackV2, HashedPtr, Launcher, SettlementLayer, encode_offer},
+    driver::{
+        CatSpend, ClawbackV2, HashedPtr, Launcher, OptionType, OptionUnderlying, SettlementLayer,
+        SingletonInfo, encode_offer,
+    },
     prelude::*,
     puzzles::{
         NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH,
@@ -745,6 +748,103 @@ async fn test_payment_that_two_requests_count_on() -> Result<()> {
             assert_eq!(outputs[1].purpose, Some(OutputPurpose::Trade));
         }
     }
+
+    Ok(())
+}
+
+/// Whatever isn't certain to go anywhere is listed along with what it is.
+#[tokio::test]
+async fn assets_that_are_not_accounted_for_are_listed() -> Result<()> {
+    let requester = Requester::new().await?;
+    let mut ctx = SpendContext::new();
+
+    let cat_at = |p2_puzzle_hash| {
+        let sender = CatInfo::new(OTHER, None, OTHER);
+        let parent = Coin::new(OTHER, sender.puzzle_hash().into(), 1000);
+        let info = CatInfo::new(OTHER, None, p2_puzzle_hash);
+        Cat::new(
+            Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1000),
+            Some(LineageProof {
+                parent_parent_coin_info: OTHER,
+                parent_inner_puzzle_hash: OTHER,
+                parent_amount: 1000,
+            }),
+            info,
+        )
+    };
+    let cat = cat_at(requester.puzzle_hash);
+
+    for (sent, left) in [(1000, None), (400, Some(600))] {
+        let hint = ctx.hint(MERCHANT)?;
+        let given = Conditions::new().create_coin(MERCHANT, sent, hint);
+        let spend = requester.layer.spend_with_conditions(&mut ctx, given)?;
+        Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+
+        // The wallet's key is only a part of what this coin is for.
+        let mut unidentified = Vec::new();
+        if left.is_some() {
+            let message = vec![7; 32].into();
+            let given =
+                Conditions::new().with(AggSigMe::new(requester.layer.synthetic_key, message));
+            let coin = spend_other(&mut ctx, OTHER, 5000, given)?;
+            unidentified.push((hex::encode(coin.coin_id()), Some(5000)));
+        }
+
+        let summary = requester.view(&ctx.take()).await?;
+        let shown: Vec<_> = summary
+            .unidentified
+            .iter()
+            .map(|coin| (coin.coin_id.clone(), coin.amount.to_u64()))
+            .collect();
+        assert_eq!(shown, unidentified);
+        let unaccounted: Vec<_> = summary
+            .unaccounted
+            .iter()
+            .map(|unaccounted| {
+                let asset = unaccounted.asset.as_ref().expect("no asset");
+                (asset.asset_id.clone(), unaccounted.amount.to_u64())
+            })
+            .collect();
+        assert_eq!(
+            unaccounted,
+            left.map_or_else(Vec::new, |left| vec![
+                (None, Some(5000)),
+                (Some(hex::encode(OTHER)), Some(left)),
+            ])
+        );
+    }
+
+    // What an exercised option holds isn't in any of the coins that are shown.
+    let strike = OptionType::Xch { amount: 5 };
+    let underlying = OptionUnderlying::new(MERCHANT, MERCHANT, 1 << 40, 1000, strike);
+    let held = cat_at(underlying.tree_hash().into());
+    let info = OptionInfo::new(
+        MERCHANT,
+        held.coin.coin_id(),
+        underlying.delegated_puzzle().tree_hash().into(),
+        requester.puzzle_hash,
+    );
+    let proof = Proof::Lineage(LineageProof {
+        parent_parent_coin_info: OTHER,
+        parent_inner_puzzle_hash: OTHER,
+        parent_amount: 1,
+    });
+    let option = OptionContract::new(
+        Coin::new(MERCHANT, info.puzzle_hash().into(), 1),
+        proof,
+        info,
+    );
+    option.exercise(&mut ctx, &requester.layer, Conditions::new())?;
+    let spend = underlying.exercise_spend(&mut ctx, info.inner_puzzle_hash().into(), 1)?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(held, spend)])?;
+
+    let summary = requester.view(&ctx.take()).await?;
+    let [unaccounted] = summary.unaccounted.as_slice() else {
+        panic!("expected one asset: {:?}", summary.unaccounted);
+    };
+    let asset = unaccounted.asset.as_ref().expect("no asset");
+    assert_eq!(asset.asset_id, Some(hex::encode(OTHER)));
+    assert_eq!(unaccounted.amount.to_u64(), Some(1000));
 
     Ok(())
 }

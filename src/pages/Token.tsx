@@ -13,7 +13,6 @@ import { t } from '@lingui/core/macro';
 import { RowSelectionState } from '@tanstack/react-table';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { toast } from 'react-toastify';
 import {
   CoinRecord,
   commands,
@@ -207,13 +206,7 @@ export default function Token() {
                     '...' +
                     asset?.asset_id?.slice(-4)}
                 </span>{' '}
-                <CopyButton
-                  value={asset?.asset_id ?? ''}
-                  className='w-4 h-4'
-                  onCopy={() => {
-                    toast.success(t`Asset ID copied to clipboard`);
-                  }}
-                />
+                <CopyButton value={asset?.asset_id ?? ''} className='w-4 h-4' />
               </div>
             )}
           </span>

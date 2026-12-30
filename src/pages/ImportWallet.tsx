@@ -1,14 +1,12 @@
-import { EmojiPicker } from '@/components/EmojiPicker';
 import Header from '@/components/Header';
-import { ImportWatchWalletForm } from '@/components/ImportWatchWalletForm';
-import SafeAreaView from '@/components/SafeAreaView';
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+  ActionBar,
+  Column,
+  Disclosure,
+  Panel,
+  SwitchRow,
+} from '@/components/PageLayout';
+import SafeAreaView from '@/components/SafeAreaView';
 import {
   Form,
   FormControl,
@@ -20,279 +18,214 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { LoadingButton } from '@/components/ui/loading-button';
-import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useWallet } from '@/contexts/WalletContext';
-import { useErrors } from '@/hooks/useErrors';
+import { WalletNameField } from '@/components/WalletNameField';
+import { useAddWallet } from '@/hooks/useAddWallet';
+import { cleanKey, recognizeKey, RecognizedKey } from '@/lib/walletKey';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { Check, Info } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import * as z from 'zod';
 import { commands } from '../bindings';
 import Container from '../components/Container';
-import { fetchState } from '../state';
+
+const MAX_ADDRESSES = 200_000;
 
 export default function ImportWallet() {
   const navigate = useNavigate();
 
-  const { addError } = useErrors();
-  const { setWallet } = useWallet();
+  const { addWallet, pending } = useAddWallet();
 
-  const [mode, setMode] = useState('key');
-  const [advanced, setAdvanced] = useState(false);
-  const [pending, setPending] = useState(false);
   const [hardened, setHardened] = useState(true);
   const [unhardened, setUnhardened] = useState(true);
 
   const formSchema = z.object({
-    name: z.string(),
-    key: z.string(),
-    addresses: z.string().refine((value) => {
-      const num = parseInt(value);
-
-      return (
-        isFinite(num) &&
-        Math.floor(num) === num &&
-        !isNaN(num) &&
-        num >= 0 &&
-        num <= 200000
-      );
-    }),
-    emoji: z.string().nullable().optional(),
+    name: z.string().trim().min(1),
+    key: z.string().refine((value) => isImportable(recognizeKey(value))),
+    addresses: z
+      .string()
+      .refine(
+        (value) => /^\d+$/.test(value.trim()) && Number(value) <= MAX_ADDRESSES,
+        { message: t`Enter a whole number up to ${MAX_ADDRESSES}` },
+      ),
+    emoji: z.string().nullable(),
   });
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
-    defaultValues: {
-      addresses: '5000',
-    },
+    mode: 'onChange',
+    defaultValues: { name: '', key: '', addresses: '5000', emoji: null },
   });
 
-  function cleanKey(key: string) {
-    return key
-      .trim()
-      .replace(/[^a-z0-9]/gi, ' ')
-      .split(/\s+/)
-      .filter((item) => item.length > 0)
-      .join(' ')
-      .toLowerCase();
-  }
+  const recognized = recognizeKey(form.watch('key'));
 
   const submit = (values: z.infer<typeof formSchema>) => {
-    setPending(true);
-
-    commands
-      .importWallet({
+    addWallet(
+      commands.importWallet({
         name: values.name,
         key: cleanKey(values.key),
         derivation_index: parseInt(values.addresses),
         hardened,
         unhardened,
         emoji: values.emoji || null,
-      })
-      .then(fetchState)
-      .then(async () => {
-        await fetchState();
-        const data = await commands.getWallet({});
-        setWallet(data.wallet);
-        navigate('/wallet');
-      })
-      .catch(addError)
-      .finally(() => setPending(false));
+      }),
+    );
   };
 
   return (
     <SafeAreaView>
-      <Header title={t`Import Wallet`} back={() => navigate('/')} />
+      <Header
+        title={<Trans>Import Wallet</Trans>}
+        back={() => navigate('/add')}
+      />
       <Container>
-        <Card className='max-w-xl mx-auto'>
-          <CardHeader className='text-center'>
-            <CardTitle>
-              <Trans>Import Existing Wallet</Trans>
-            </CardTitle>
-            <CardDescription>
-              {mode === 'watch' ? (
-                <Trans>
-                  A watch-only wallet shows the balances, assets and history of
-                  addresses, but can&apos;t spend from them.
-                </Trans>
-              ) : (
-                <Trans>
-                  Unless you import it as a cold wallet, your seed phrase and/or
-                  secret key will be viewable from the wallet card on the login
-                  screen.
-                </Trans>
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Tabs value={mode} onValueChange={setMode}>
-              <TabsList className='w-full'>
-                <TabsTrigger value='key' className='flex-1'>
-                  <Trans>Key</Trans>
-                </TabsTrigger>
-                <TabsTrigger value='watch' className='flex-1'>
-                  <Trans>Addresses</Trans>
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value='watch'>
-                <ImportWatchWalletForm />
-              </TabsContent>
-              <TabsContent value='key'>
-                <Form {...form}>
-                  <form
-                    onSubmit={form.handleSubmit(submit)}
-                    className='space-y-4 py-4'
-                  >
-                    <FormField
-                      control={form.control}
-                      name='name'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            <Trans>Wallet Name</Trans>
-                          </FormLabel>
-                          <FormControl>
-                            <Input required {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='emoji'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            <Trans>Wallet Emoji (Optional)</Trans>
-                          </FormLabel>
-                          <FormControl>
-                            <div className='flex items-center gap-2'>
-                              <EmojiPicker
-                                value={field.value}
-                                onChange={field.onChange}
-                                placeholder={t`Choose an emoji`}
-                              />
-                            </div>
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='key'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            <Trans>Wallet Key</Trans>
-                          </FormLabel>
-                          <FormControl>
-                            <Textarea className='resize-none h-20' {...field} />
-                          </FormControl>
-                          <FormDescription>
-                            <Trans>
-                              Enter your 12 or 24-word mnemonic seed phrase,
-                              private key, or public key. Words should be
-                              separated by spaces. If it&apos;s a public key, it
-                              will be imported as a read-only cold wallet.
-                            </Trans>
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <div className='flex items-center gap-2 my-4'>
-                      <label htmlFor='advanced'>
-                        <Trans>Advanced options</Trans>
-                      </label>
-                      <Switch
-                        id='advanced'
-                        checked={advanced}
-                        onCheckedChange={(value) => setAdvanced(value)}
-                      />
-                    </div>
-
-                    {advanced && (
-                      <>
-                        <FormField
-                          control={form.control}
-                          name='addresses'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>
-                                <Trans>Initial Addresses</Trans>
-                              </FormLabel>
-                              <FormControl>
-                                <Input required {...field} />
-                              </FormControl>
-                              <FormDescription>
-                                <Trans>
-                                  The initial derivation index to sync to (both
-                                  hardened and unhardened keys). This is
-                                  primarily applicable to legacy wallets with
-                                  either hardened keys or gaps in addresses
-                                  used.
-                                </Trans>
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(submit)}>
+            <Column>
+              <Panel>
+                <FormField
+                  control={form.control}
+                  name='key'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className='text-foreground'>
+                        <Trans>Seed Phrase, Private Key, or Public Key</Trans>
+                      </FormLabel>
+                      <FormControl>
+                        <Textarea
+                          className='h-28 resize-none'
+                          autoComplete='off'
+                          autoCapitalize='none'
+                          autoCorrect='off'
+                          spellCheck={false}
+                          {...field}
+                          aria-invalid={undefined}
                         />
+                      </FormControl>
+                      <FormDescription
+                        className='flex min-h-5 items-start gap-1.5 text-sm'
+                        role='status'
+                      >
+                        <KeyRecognition recognized={recognized} />
+                      </FormDescription>
+                    </FormItem>
+                  )}
+                />
+                <WalletNameField />
+              </Panel>
 
-                        <div className='flex items-center gap-2 my-4'>
-                          <label
-                            htmlFor='unhardened'
-                            className='text-sm text-muted-foreground'
-                          >
-                            <Trans>Unhardened Keys</Trans>
-                          </label>
-                          <Switch
-                            id='unhardened'
-                            checked={unhardened}
-                            onCheckedChange={(value) => setUnhardened(value)}
-                          />
-                        </div>
+              <Disclosure label={<Trans>Advanced</Trans>}>
+                <FormField
+                  control={form.control}
+                  name='addresses'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        <Trans>Addresses to Check</Trans>
+                      </FormLabel>
+                      <FormControl>
+                        <Input required inputMode='numeric' {...field} />
+                      </FormControl>
+                      <FormDescription>
+                        <Trans>
+                          How many addresses of each key type to look for funds
+                          on at first. Older wallets with hardened keys or gaps
+                          between used addresses may need more.
+                        </Trans>
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <SwitchRow
+                  label={<Trans>Unhardened Keys</Trans>}
+                  checked={unhardened}
+                  onChange={setUnhardened}
+                />
+                <SwitchRow
+                  label={<Trans>Hardened Keys</Trans>}
+                  checked={hardened}
+                  onChange={setHardened}
+                />
+              </Disclosure>
 
-                        <div className='flex items-center gap-2 my-4'>
-                          <label
-                            htmlFor='hardened'
-                            className='text-sm text-muted-foreground'
-                          >
-                            <Trans>Hardened Keys</Trans>
-                          </label>
-                          <Switch
-                            id='hardened'
-                            checked={hardened}
-                            onCheckedChange={(value) => setHardened(value)}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    <LoadingButton
-                      type='submit'
-                      loading={pending}
-                      loadingText={t`Importing`}
-                      disabled={!form.formState.isValid}
-                    >
-                      <Trans>Import</Trans>
-                    </LoadingButton>
-                  </form>
-                </Form>
-              </TabsContent>
-            </Tabs>
-          </CardContent>
-        </Card>
+              <ActionBar>
+                <LoadingButton
+                  type='submit'
+                  loading={pending}
+                  loadingText={t`Adding`}
+                  disabled={!form.formState.isValid}
+                >
+                  <Trans>Add Wallet</Trans>
+                </LoadingButton>
+              </ActionBar>
+            </Column>
+          </form>
+        </Form>
       </Container>
     </SafeAreaView>
   );
+}
+
+function isImportable(recognized: RecognizedKey | null): boolean {
+  return (
+    recognized?.type === 'seed_phrase' ||
+    recognized?.type === 'private_key' ||
+    recognized?.type === 'public_key'
+  );
+}
+
+/** What was pasted, or what's missing from it. */
+function KeyRecognition({ recognized }: { recognized: RecognizedKey | null }) {
+  if (recognized === null) {
+    return <Trans>Words should be separated by spaces.</Trans>;
+  }
+
+  const Icon = isImportable(recognized) ? Check : Info;
+
+  return (
+    <>
+      <Icon className='mt-0.5 h-4 w-4 shrink-0' aria-hidden='true' />
+      <span className={isImportable(recognized) ? 'text-foreground' : ''}>
+        <KeyDescription recognized={recognized} />
+      </span>
+    </>
+  );
+}
+
+function KeyDescription({ recognized }: { recognized: RecognizedKey }) {
+  switch (recognized.type) {
+    case 'seed_phrase': {
+      const words = recognized.words;
+      return <Trans>{words}-word seed phrase</Trans>;
+    }
+    case 'private_key':
+      return <Trans>Private key</Trans>;
+    case 'public_key':
+      return (
+        <Trans>
+          Public key. This makes a cold wallet, which can&apos;t sign
+          transactions.
+        </Trans>
+      );
+    case 'words': {
+      const count = recognized.count;
+      return <Trans>{count} words so far. A seed phrase has 12 or 24.</Trans>;
+    }
+    case 'address':
+      return (
+        <Trans>
+          This is an address.{' '}
+          <Link to='/import/addresses' className='underline'>
+            Watch it instead
+          </Link>
+        </Trans>
+      );
+    case 'unknown':
+      return <Trans>This isn&apos;t a seed phrase or a key yet.</Trans>;
+  }
 }

@@ -46,7 +46,7 @@ export function useTokenParams(): [TokenParams, SetTokenParams] {
 
   const [storedViewMode, setStoredViewMode] = useLocalStorage<ViewMode>(
     TOKEN_VIEW_MODE_STORAGE_KEY,
-    'grid',
+    'list',
   );
 
   const [storedShowHiddenCats, setStoredShowHiddenCats] =

@@ -407,6 +407,7 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
 
     assert_eq!(balance?, Amount::u64(100));
 
+    let remaining_coin = partial.coin_id.expect("remaining offer coin");
     // Keep the first fill on both branches, with the cancellation above the
     // maker's last sync checkpoint.
     let fork = {
@@ -423,10 +424,13 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
     })
     .await?;
 
-    wait_for_offer(&app, &offer_id, |record| {
+    let cancelled = wait_for_offer(&app, &offer_id, |record| {
         matches!(record.status, OfferRecordStatus::Cancelled)
     })
     .await?;
+    let history = cancelled.summary.partial.expect("cancelled offer");
+    assert_eq!(history.coin_id, None);
+    assert_eq!(history.claw_back_coin_id, Some(remaining_coin));
 
     // Restore the fork while the maker is offline. A normal login must recover
     // the recreated XCH coin even without a notification for its ID.
@@ -435,6 +439,7 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
     app.login(Login { fingerprint: alice }).await?;
     let restored = wait_for_offer(&app, &offer_id, is_active).await?;
     assert_eq!(restored.offer, record.offer);
+    assert_eq!(restored.summary.partial.unwrap().claw_back_coin_id, None);
     assert!(
         app.delete_offer(DeleteOffer {
             offer_id: offer_id.clone()

@@ -8,7 +8,6 @@ import { spacescanCoinUrl } from '@/lib/urls';
 import { formatAddress, fromMojos, getAssetDisplayName } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { toast } from 'react-toastify';
 
 interface AssetCoinProps {
   asset: Asset;
@@ -87,11 +86,7 @@ function CoinAddress({ address }: { address: string }) {
         {formatAddress(address, 8, 6)}
       </span>
       <div onClick={(e) => e.stopPropagation()}>
-        <CopyButton
-          value={address}
-          className='h-6 w-6 p-0'
-          onCopy={() => toast.success(t`Address copied to clipboard`)}
-        />
+        <CopyButton value={address} className='h-6 w-6 p-0' />
       </div>
       <AddressLabels address={address} />
     </div>
@@ -100,25 +95,20 @@ function CoinAddress({ address }: { address: string }) {
 
 function Id({ kind, id }: { kind: AssetKind | 'coin'; id: string }) {
   let label = '';
-  let toastMessage = '';
 
   switch (kind) {
     case 'token':
       label = t`Asset ID`;
-      toastMessage = t`Asset ID copied to clipboard`;
       break;
     case 'nft':
     case 'did':
       label = t`Launcher ID`;
-      toastMessage = t`Launcher ID copied to clipboard`;
       break;
     case 'option':
       label = t`Option ID`;
-      toastMessage = t`Option ID copied to clipboard`;
       break;
     case 'coin':
       label = t`Coin ID`;
-      toastMessage = t`Coin ID copied to clipboard`;
       break;
     default:
       return null;
@@ -128,16 +118,12 @@ function Id({ kind, id }: { kind: AssetKind | 'coin'; id: string }) {
     e.stopPropagation();
   };
 
-  const handleCopy = () => {
-    toast.success(toastMessage);
-  };
-
   return (
     <div className='flex items-center gap-2 mt-2 text-sm text-muted-foreground'>
       <span>{label}:</span>
       <span className='font-mono'>{formatAddress(id, 6, 6)}</span>
       <div onClick={handleCopyClick}>
-        <CopyButton value={id} className='h-6 w-6 p-0' onCopy={handleCopy} />
+        <CopyButton value={id} className='h-6 w-6 p-0' />
       </div>
     </div>
   );
