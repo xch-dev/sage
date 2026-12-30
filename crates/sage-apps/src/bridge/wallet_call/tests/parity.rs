@@ -465,16 +465,17 @@ async fn an_agents_partial_offer_stays_bound_to_what_the_user_saw() -> anyhow::R
     };
     let code = async |call: JoinHandle<Outcome>| call.await.unwrap().unwrap_err().0;
 
-    // Reopening the same wallet starts a new session.
+    // Reopening the same wallet starts a new session. The lock stays held, so Sage doesn't see that
+    // no wallet is open and close the request.
     let (call, asked) = both.ask(NAME, &partial_request()).await;
     let body = serde_json::to_value(&asked.body)?;
     assert_eq!(body["summary"]["smallestFill"], "4");
     let mut sage = both.bridge.state.write().await;
     sage.logout(Logout {}).await?;
+    let fingerprint = both.bridge.first;
+    sage.login(Login { fingerprint }).await?;
     drop(sage);
-    login(&both.bridge.state, both.bridge.first).await;
-    // Sage may have closed the request already, if it looked while no wallet was open.
-    let _ = both.broker.resolve(&asked.id, approve());
+    both.broker.resolve(&asked.id, approve())?;
     assert_eq!(code(call).await, "wallet_changed");
     let wallet = both.bridge.state.read().await.wallet()?;
 

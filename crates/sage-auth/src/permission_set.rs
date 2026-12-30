@@ -98,7 +98,13 @@ mod tests {
     /// Neither set lets RPC clients do more than the endpoints they had.
     #[test]
     fn token_names_have_no_endpoint_and_partial_offers_are_in_no_set() {
-        assert!(HOST_OPERATIONS.contains(&"get_token_names"));
+        for operation in operations() {
+            if let Some(Access::Grant(policy)) = policy_for(operation)
+                && policy.capability == WalletGetTokenNames
+            {
+                assert!(HOST_OPERATIONS.contains(&operation), "{operation}");
+            }
+        }
         for set in PermissionSet::ALL {
             assert!(!set.capabilities().contains(&WalletCreateOffer));
         }

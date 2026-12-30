@@ -87,7 +87,7 @@ impl Sage {
             .await
     }
 
-    /// App approvals cannot authorize a revocable CAT as payment. A settlement
+    /// App and agent approvals cannot authorize a revocable CAT as payment. A settlement
     /// announcement for such a token does not prove that the maker was paid.
     pub async fn make_app_partial_offer(
         &self,

@@ -59,7 +59,7 @@ Give an agent a level, or choose its permissions individually. You can't combine
 
 - **An agent with a level can't ask for more.** Only you can change its access. `request_permissions` is refused, and so is a request you approve after setting the level.
 - **Transact still asks you.** You approve each send, signature and offer, as with individual permissions. Looking up a handle online and broadcasting a transaction that is already signed don't ask.
-- **A level doesn't gain new ways to act by itself.** If a later version of Sage adds one to Transact, an existing agent gets it only when you save the agent again. New functions that only read are added right away. One exception: partial offers use the same permission as other offers, so an agent that could already make offers can ask for those too. You approve each one.
+- **A level doesn't gain new ways to act by itself.** If a later version of Sage adds one to Transact, an existing agent gets it only when you save the agent again. New functions that only read are added right away. One exception: partial offers use the same permission as other offers, so an agent that could already make offers can make those too, without you saving it again. You approve each one.
 
 With **Choose individually**, you tick each capability and choose whether the agent **can ask for more permissions**. You approve each request, so this starts on. Switching from a level starts with what the level allowed. Agents from before levels existed keep their individual permissions.
 

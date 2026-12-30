@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sage_api::GetNetwork;
 use sage_api::{Amount, GetToken, MakePartialOffer, MakePartialOfferResponse, OfferAmount};
 use sage_auth::{Gate, PartialOfferWallet};
+use sage_wallet::WalletError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use utoipa::ToSchema;
@@ -311,8 +312,15 @@ impl WalletCallMethod for WalletCreatePartialOffer {
         Ok(call)
     }
 
+    /// Terms the wallet refuses are the caller's to fix. It checks them before signing, so these
+    /// never mean that the offer may have been sent.
     fn wallet_error(&self, error: sage::Error) -> MethodError {
-        make_offer_error(self.name(), error)
+        match error {
+            sage::Error::Wallet(
+                WalletError::InvalidPartialOffer(..) | WalletError::MissingAsset(..),
+            ) => MethodError::invalid_request(format!("{}: {error}", self.name())),
+            error => make_offer_error(self.name(), error),
+        }
     }
 }
 
@@ -433,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn expiry_must_be_a_date_in_the_future() {
+    fn an_expiry_after_the_year_9999_is_refused() {
         assert!(error_message(json!({ "expiresAtSecond": u64::MAX })).contains("9999"));
     }
 
@@ -491,5 +499,21 @@ mod tests {
                 minimum,
             );
         }
+    }
+
+    #[test]
+    fn only_refused_terms_are_the_callers_to_fix() {
+        let code = |error: WalletError| WalletCreatePartialOffer.wallet_error(error.into()).code;
+        assert_eq!(
+            code(WalletError::InvalidPartialOffer("expired")),
+            "invalid_request"
+        );
+        assert_eq!(
+            code(WalletError::MissingAsset([1; 32].into())),
+            "invalid_request"
+        );
+        assert_eq!(code(WalletError::InsufficientFunds), "insufficient_funds");
+        // The offer may be on its way by the time others are raised.
+        assert_eq!(code(WalletError::UnknownPublicKey), "internal_error");
     }
 }
