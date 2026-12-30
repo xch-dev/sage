@@ -98,6 +98,26 @@ describe('taking an aggregate offer', () => {
     },
   );
 
+  it('shows each royalty under the payer who covers it', () => {
+    render(
+      <I18nProvider i18n={i18n}>
+        <TakeOfferAmounts
+          amounts={verifiedAmounts(trade(500, 15))}
+          catPresence={{}}
+        />
+      </I18nProvider>,
+    );
+    const breakdown = screen.getByText('Royalty breakdown');
+    breakdown.click();
+    const details = breakdown.closest('details');
+    expect(details?.open).toBe(true);
+    const [taker, maker] =
+      details?.textContent?.split('Paid by the maker to the creator') ?? [];
+    expect(taker).toContain('Paid by you, already included above');
+    expect(taker).toContain('0.000000000015');
+    expect(maker).toContain('0.00000000003');
+  });
+
   it('keeps royalty-only CAT payments distinct from XCH and accounts exactly above the safe integer bound', () => {
     const summary = trade(500, 15);
     summary.maker.push(token('9007199254740993', 8, 'cat1'));
