@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Where a Splash node that's started as its documentation suggests accepts offers.
+pub const DEFAULT_SPLASH_NODE_URL: &str = "http://localhost:4000";
+
 #[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct Config {
@@ -51,6 +54,8 @@ pub struct NetworkConfig {
     /// before they're confirmed, including after a resync. This tells Coinset which mempool
     /// transactions involve the wallet.
     pub mempool_discovery: bool,
+    /// The HTTP address of the Splash node that offers are submitted to when the user asks.
+    pub splash_node_url: String,
 }
 
 impl Default for NetworkConfig {
@@ -60,6 +65,7 @@ impl Default for NetworkConfig {
             target_peers: 5,
             discover_peers: true,
             mempool_discovery: true,
+            splash_node_url: DEFAULT_SPLASH_NODE_URL.to_string(),
         }
     }
 }
@@ -69,6 +75,18 @@ impl Default for NetworkConfig {
 pub struct RpcConfig {
     pub enabled: bool,
     pub port: u16,
+    pub access: RpcAccess,
+}
+
+/// What clients with the RPC server's certificate can do.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcAccess {
+    #[default]
+    Full,
+    /// Read the wallet and build unsigned transactions.
+    PrepareOnly,
+    ReadOnly,
 }
 
 impl Default for RpcConfig {
@@ -76,6 +94,7 @@ impl Default for RpcConfig {
         Self {
             enabled: false,
             port: 9257,
+            access: RpcAccess::Full,
         }
     }
 }
@@ -103,6 +122,24 @@ mod tests {
 
         // Configs from before the setting existed get the default.
         assert!(config.network.mempool_discovery);
+        assert_eq!(config.network.splash_node_url, "http://localhost:4000");
+        assert_eq!(config.rpc.access, RpcAccess::Full);
+    }
+
+    #[test]
+    fn test_rpc_access_names() {
+        for (name, access) in [
+            ("full", RpcAccess::Full),
+            ("prepare_only", RpcAccess::PrepareOnly),
+            ("read_only", RpcAccess::ReadOnly),
+        ] {
+            let config: Config = toml::from_str(&format!("[rpc]\naccess = \"{name}\""))
+                .expect("Failed to parse config");
+            assert_eq!(config.rpc.access, access);
+        }
+
+        // A typo must not turn into full access.
+        assert!(toml::from_str::<Config>("[rpc]\naccess = \"readonly\"").is_err());
     }
 
     #[test]

@@ -1,6 +1,11 @@
+import { commands } from '@/bindings';
+import { Banner } from '@/components/Banner';
 import Container from '@/components/Container';
 import Header from '@/components/Header';
-import { MultiSelectActions } from '@/components/MultiSelectActions';
+import {
+  MultiSelectActions,
+  type NftPreview,
+} from '@/components/MultiSelectActions';
 import { NftCardList } from '@/components/NftCardList';
 import { NftOptions } from '@/components/NftOptions';
 import { NftPageTitle } from '@/components/NftPageTitle';
@@ -8,19 +13,29 @@ import { Pagination } from '@/components/Pagination';
 import { ReceiveAddress } from '@/components/ReceiveAddress';
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { CustomError } from '@/contexts/ErrorContext';
+import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { useIntersectionObserver } from '@/hooks/useIntersectionObserver';
 import { useMultiSelect } from '@/hooks/useMultiSelect';
 import { useNftData } from '@/hooks/useNftData';
 import { NftGroupMode, useNftParams } from '@/hooks/useNftParams';
+import { toCustomError } from '@/lib/errors';
 import { exportNfts } from '@/lib/exportNfts';
-import { t } from '@lingui/core/macro';
+import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { ImageIcon, ImagePlusIcon } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { ImageIcon, ImagePlusIcon, LoaderCircleIcon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'react-toastify';
+import { useIsMounted } from 'usehooks-ts';
 
 export function NftList() {
+  const { wallet } = useWallet();
+  return <NftGallery key={`${wallet?.fingerprint}:${wallet?.network_id}`} />;
+}
+
+function NftGallery() {
   const navigate = useNavigate();
   const {
     collection_id: collectionId,
@@ -38,6 +53,16 @@ export function NftList() {
     clear,
   } = useMultiSelect([collectionId, ownerDid, minterDid, group]);
   const { addError } = useErrors();
+  const { wallet } = useWallet();
+  const isMounted = useIsMounted();
+  // The submitted preview outlives the selection, including leaving multi-select.
+  const [submitted, setSubmitted] = useState<{
+    preview: NftPreview;
+    selection: string[];
+  } | null>(null);
+  const [redownloadCount, setRedownloadCount] = useState(0);
+  const [galleryNetwork, setGalleryNetwork] = useState<string>();
+  const stillSelected = useRef<Set<string> | null>(null);
   const {
     nfts,
     collections,
@@ -76,6 +101,109 @@ export function NftList() {
   useIntersectionObserver(optionsRef, ([entry]) => {
     setIsOptionsVisible(entry.isIntersecting);
   });
+
+  // Network settings can change without refreshing WalletContext.
+  useEffect(() => {
+    let cancelled = false;
+    commands
+      .getWallet({})
+      .then(({ wallet }) => {
+        if (!cancelled) setGalleryNetwork(wallet?.network_id);
+      })
+      .catch((error) => {
+        if (!cancelled) addError(toCustomError(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [addError]);
+
+  useEffect(() => {
+    // A deselected ID belongs to a new selection if it's checked again.
+    if (!stillSelected.current) return;
+    const current = new Set(selected);
+    for (const id of stillSelected.current) {
+      if (!current.has(id)) stillSelected.current.delete(id);
+    }
+  }, [selected]);
+
+  // An RPC client can change the active wallet without closing this view.
+  const checkGalleryWallet = async (): Promise<CustomError | null> => {
+    const { wallet: current } = await commands.getWallet({});
+    if (
+      !wallet ||
+      current?.fingerprint !== wallet.fingerprint ||
+      current.network_id !== galleryNetwork
+    ) {
+      return {
+        kind: 'wallet',
+        reason: t`The active wallet or network changed.`,
+      };
+    }
+    return null;
+  };
+
+  // The gallery owns the batch so clearing the selection won't interrupt it.
+  const redownload = async () => {
+    const selectedCount = selected.length;
+    const originalSelection = new Set(selected);
+    stillSelected.current = originalSelection;
+    setRedownloadCount(selectedCount);
+    const requested = new Set<string>();
+    let firstError: CustomError | undefined;
+
+    // Each request writes to the wallet database. Selections can span many pages.
+    for (const id of selected) {
+      try {
+        const walletError = await checkGalleryWallet();
+        if (!isMounted()) return;
+        if (walletError) {
+          firstError = walletError;
+          break;
+        }
+        await commands.redownloadNft({ nft_id: id });
+        requested.add(id);
+      } catch (error) {
+        if (!isMounted()) return;
+        const failure = toCustomError(error);
+        if (failure.kind === 'unauthorized') {
+          firstError = { kind: 'wallet', reason: failure.reason };
+          break;
+        }
+        firstError ??= failure;
+      }
+      if (!isMounted()) return;
+    }
+
+    setRedownloadCount(0);
+    stillSelected.current = null;
+    if (requested.size && originalSelection.size) {
+      setSelected((current) => {
+        const remaining = current.filter(
+          (id) => !requested.has(id) || !originalSelection.has(id),
+        );
+        return current.length === remaining.length ? current : remaining;
+      });
+    }
+    if (firstError) {
+      const failed = selectedCount - requested.size;
+      const reason = firstError.reason;
+      addError({
+        ...firstError,
+        reason:
+          selectedCount === 1
+            ? t`Couldn't request an NFT redownload. ${reason}`
+            : t`Couldn't queue ${failed} of ${selectedCount} NFTs for redownload. ${reason}`,
+      });
+    } else {
+      toast.success(
+        plural(selectedCount, {
+          one: 'Redownload requested for # NFT',
+          other: 'Redownload requested for # NFTs',
+        }),
+      );
+    }
+  };
 
   const canLoadMore = useCallback(() => {
     // If we're grouping by collection, or filtering by collection,owner,
@@ -141,6 +269,21 @@ export function NftList() {
       >
         <ReceiveAddress />
       </Header>
+
+      {redownloadCount > 0 && (
+        <Banner
+          icon={
+            <LoaderCircleIcon
+              className='h-4 w-4 animate-spin'
+              aria-hidden='true'
+            />
+          }
+          message={plural(redownloadCount, {
+            one: 'Requesting redownload for # NFT…',
+            other: 'Requesting redownload for # NFTs…',
+          })}
+        />
+      )}
 
       <Container>
         <ReadOnlyButton
@@ -211,6 +354,7 @@ export function NftList() {
             page={params.page}
             multiSelect={multiSelect}
             selected={selected}
+            bulkPreviewPending={submitted !== null}
             setSelected={setSelected}
             addError={addError}
             cardSize={params.cardSize}
@@ -218,10 +362,22 @@ export function NftList() {
         </main>
       </Container>
 
-      {selected.length > 0 && (
+      {(selected.length > 0 || submitted) && (
         <MultiSelectActions
           selected={selected}
-          onConfirm={() => setMultiSelect(false)}
+          preview={submitted?.preview ?? null}
+          galleryReady={!!galleryNetwork}
+          checkGalleryWallet={checkGalleryWallet}
+          setPreview={(preview) =>
+            setSubmitted(preview && { preview, selection: selected })
+          }
+          onConfirm={() => {
+            // useMultiSelect replaces the array on each selection change.
+            if (!submitted || submitted.selection === selected)
+              setMultiSelect(false);
+          }}
+          onRedownload={galleryNetwork ? redownload : undefined}
+          isRedownloading={redownloadCount > 0}
           onSelectAll={() => selectAll(nfts.map((nft) => nft.launcher_id))}
           onClearSelection={clear}
           aria-label={t`Actions for selected NFTs`}

@@ -2,6 +2,7 @@ use chia_wallet_sdk::{
     driver::{coin_amount, decode_offer, encode_offer},
     prelude::*,
 };
+use futures_util::TryStreamExt;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_api::{
@@ -13,24 +14,22 @@ use sage_api::{
     OfferKind, OfferRecord, OfferSortMode, OfferSummary, OptionAssets, TakeOffer,
     TakeOfferResponse, ViewOffer, ViewOfferResponse,
 };
-use sage_assets::fetch_uris_with_hash;
 use sage_database::{
-    AssetKind, NftOfferInfo, NftUpdaterKind, NftUpdaterKindExt, OfferListRow, OfferRow,
-    OfferSearchSide, OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams,
-    ParsedNftMetadata,
+    AssetKind, NftOfferInfo, NftUpdaterKind, OfferListRow, OfferRow, OfferSearchSide,
+    OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams,
 };
 use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
-    aggregate_offers, offer_royalty_amounts, sort_offer,
+    combine_offers, offer_royalty_amounts, sort_offer,
 };
-use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee, decode_offer_status,
-    encode_nft_updater_kind, encode_offer_status, extract_nft_data, is_partial_offer, json_bundle,
-    offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
-    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee,
+    decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
+    json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
+    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, parse_token_id, selectable_coin_ids,
+    unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -244,7 +243,8 @@ impl Sage {
             let amount = parse_amount(raw_amount.clone())?;
 
             if let Some(asset_id) = asset_id {
-                if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
+                if parse_asset_id(asset_id.clone()).is_ok() {
+                    let asset_id = parse_token_id(wallet, asset_id).await?;
                     add_offer_amount(offered.cats.entry(asset_id).or_insert(0), amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {
@@ -364,6 +364,15 @@ impl Sage {
         let offer = decode_offer(&req.offer)?;
         let fee = parse_amount(req.fee)?;
 
+        // An expired offer can't be included in a block, so it isn't signed. Its status when it
+        // was viewed may be out of date by now.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&offer.coin_spends))
+            .await
+        {
+            return Err(Error::OfferExpired);
+        }
+
         // The handle NFTs are checked right before the offer is taken, rather than relying
         // on the check made when it was viewed.
         if let Some(handle_nft) = self
@@ -415,6 +424,15 @@ impl Sage {
             )
             .await?;
         let spend_bundle = offer.take(spend_bundle);
+
+        // Checked again now that the offer is ready to submit, since it was checked before
+        // network requests and coin selection, which can take a while.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
+            .await
+        {
+            return Err(Error::OfferExpired);
+        }
 
         debug!(
             "{}",
@@ -551,66 +569,36 @@ impl Sage {
 
         let status = offer_expiration(&mut ctx, &offer)?;
 
-        let offered_amounts = offer.offered_coins().amounts();
-        let requested_amounts = offer.requested_payments().amounts();
         let offered_royalties = offer.offered_royalty_amounts()?;
         let requested_royalties = offer.requested_royalty_amounts()?;
+        let offered_amounts =
+            amounts_with_royalty_cats(offer.offered_coins().amounts(), &offered_royalties);
+        let requested_amounts =
+            amounts_with_royalty_cats(offer.requested_payments().amounts(), &requested_royalties);
 
         let mut cat_rows = Vec::new();
         let mut nft_rows = Vec::new();
         let mut option_rows = Vec::new();
 
-        for (asset_id, amount) in offered_amounts.cats {
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: false,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(offered_royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
-            });
+        // Validate all CAT totals before a lookup can send any of their IDs to Dexie.
+        for (is_requested, amounts, royalties) in [
+            (false, &offered_amounts, &offered_royalties),
+            (true, &requested_amounts, &requested_royalties),
+        ] {
+            for (&asset_id, &amount) in &amounts.cats {
+                cat_rows.push(AssetToOffer {
+                    offer_id,
+                    is_requested,
+                    asset_id,
+                    amount: coin_amount(amount)?,
+                    royalty: coin_amount(royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
+                });
+            }
         }
-
-        let testnet = self.network().genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
 
         for nft in offer.offered_coins().nfts.values() {
             self.ensure_offer_nft_info(&wallet, nft.info.launcher_id)
                 .await?;
-
-            let _info = if let Some(metadata) = ParsedNftMetadata::parse(
-                &ctx,
-                nft.info.metadata.ptr(),
-                nft.info.metadata_updater_kind(),
-            ) {
-                let mut confirmation_info = ConfirmationInfo::default();
-
-                if let Some(hash) = metadata.data_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.data_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                if let Some(hash) = metadata.metadata_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.metadata_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                extract_nft_data(Some(&wallet.db), Some(metadata), &confirmation_info).await?
-            } else {
-                ExtractedNftData::default()
-            };
 
             nft_rows.push(AssetToOffer {
                 offer_id,
@@ -631,28 +619,9 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in requested_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
-
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: true,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(
-                    requested_royalties
-                        .cats
-                        .get(&asset_id)
-                        .copied()
-                        .unwrap_or(0),
-                )?,
-            });
-        }
+        self.cache_offer_cats(&wallet.db, offer.asset_info(), requested_amounts.cats)
+            .try_for_each(|_| async { Ok(()) })
+            .await?;
 
         for &launcher_id in offer.requested_payments().nfts.keys() {
             let nft = offer
@@ -670,40 +639,6 @@ impl Sage {
             .await?;
 
             self.ensure_offer_nft_info(&wallet, launcher_id).await?;
-
-            let _info = if let Some(metadata) =
-                ParsedNftMetadata::parse(&ctx, nft.metadata.ptr(), nft.metadata_updater_kind())
-            {
-                let mut confirmation_info = ConfirmationInfo::default();
-
-                if let Some(hash) = metadata.data_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.data_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                if let Some(hash) = metadata.metadata_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.metadata_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                extract_nft_data(Some(&wallet.db), Some(metadata), &confirmation_info).await?
-            } else {
-                ExtractedNftData::default()
-            };
 
             nft_rows.push(AssetToOffer {
                 offer_id,
@@ -827,7 +762,7 @@ impl Sage {
             .collect::<Result<Vec<_>>>()?;
 
         Ok(CombineOffersResponse {
-            offer: encode_offer(&aggregate_offers(offers))?,
+            offer: encode_offer(&combine_offers(&offers)?)?,
         })
     }
 

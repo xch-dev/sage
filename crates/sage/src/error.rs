@@ -25,6 +25,8 @@ use tracing::{metadata::ParseLevelError, subscriber::SetGlobalDefaultError};
 use tracing_appender::rolling::InitError;
 use tracing_subscriber::util::TryInitError;
 
+use crate::SplashError;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
@@ -65,9 +67,6 @@ pub enum Error {
     #[error("BIP39 error: {0}")]
     Bip39(#[from] bip39::Error),
 
-    #[error("Bech32m error: {0}")]
-    Bech32m(#[from] bech32::Error),
-
     #[error("Send error: {0}")]
     Send(#[from] SendError<SyncCommand>),
 
@@ -81,7 +80,7 @@ pub enum Error {
     TomlSer(#[from] toml::ser::Error),
 
     #[error("Bincode error: {0}")]
-    Bincode(#[from] bincode::Error),
+    Bincode(#[from] bincode::error::EncodeError),
 
     #[error("Logging initialization error: {0}")]
     LogSubscriber(#[from] TryInitError),
@@ -175,8 +174,17 @@ pub enum Error {
     #[error("The offer's NFT royalties are not the ones that were approved")]
     OfferRoyaltiesChanged,
 
+    #[error("Sage cannot verify payment of a revocable token for an app partial offer")]
+    RevocableAppPayment,
+
     #[error("The offer's expiration is in the past")]
     OfferExpirationInPast,
+
+    #[error("The offer has expired, so it can no longer be taken")]
+    OfferExpired,
+
+    #[error("The transaction has expired, so it can no longer be submitted")]
+    TransactionExpired,
 
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
@@ -345,6 +353,9 @@ pub enum Error {
 
     #[error("The offer can't be taken: {0}")]
     OfferHandleNft(String),
+
+    #[error("{0}")]
+    Splash(#[from] SplashError),
 }
 
 fn recipient_errors_message(errors: &[RecipientError]) -> String {
@@ -364,6 +375,12 @@ impl Error {
         }
     }
 
+    /// Whether the wallet's spendable coins can't cover the request. Nothing was sent, since coins are
+    /// picked before anything is signed.
+    pub fn is_insufficient_funds(&self) -> bool {
+        matches!(self, Self::Wallet(error) if error.is_insufficient_funds())
+    }
+
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Recipients(..) => ErrorKind::Recipient,
@@ -375,11 +392,19 @@ impl Error {
                 error if error.is_unavailable() => ErrorKind::Internal,
                 _ => ErrorKind::Api,
             },
+            Self::Splash(error) => {
+                if error.is_node_failure() {
+                    ErrorKind::Internal
+                } else {
+                    ErrorKind::Api
+                }
+            }
             Self::NotLoggedIn => ErrorKind::Unauthorized,
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
                 KeychainError::KeyExists
-                | KeychainError::Bincode(..)
+                | KeychainError::Encode(..)
+                | KeychainError::Decode(..)
                 | KeychainError::Encrypt
                 | KeychainError::Bls(..)
                 | KeychainError::Bip39(..)
@@ -399,7 +424,6 @@ impl Error {
             | Self::SetGlobalDefault(..)
             | Self::ParseLogLevel(..)
             | Self::Database(..)
-            | Self::Bech32m(..)
             | Self::ToClvm(..)
             | Self::FromClvm(..)
             | Self::Bincode(..)
@@ -443,7 +467,10 @@ impl Error {
             | Self::InvalidAmount(..)
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
+            | Self::RevocableAppPayment
             | Self::OfferExpirationInPast
+            | Self::OfferExpired
+            | Self::TransactionExpired
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)
@@ -526,6 +553,32 @@ mod tests {
             }),
             ErrorKind::NotFound
         ));
+    }
+
+    #[test]
+    fn test_splash_error_kinds() {
+        let kind = |error: SplashError| Error::from(error).kind();
+
+        // The UI stops submitting a batch of offers at an internal error.
+        for error in [
+            SplashError::Unreachable("http://localhost:4000".to_string()),
+            SplashError::NoAnswer,
+            SplashError::Redirected,
+            SplashError::UnexpectedResponse(404),
+        ] {
+            assert!(matches!(kind(error), ErrorKind::Internal));
+        }
+
+        for error in [
+            SplashError::OfferNotActive,
+            SplashError::NothingRequested,
+            SplashError::UnknownTerms,
+            SplashError::NothingToFill,
+            SplashError::Refused("too large".to_string()),
+            SplashError::PartialRefused("invalid".to_string()),
+        ] {
+            assert!(matches!(kind(error), ErrorKind::Api));
+        }
     }
 
     #[test]

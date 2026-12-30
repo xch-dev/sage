@@ -39,7 +39,7 @@ for name in (
 ):
     os.environ.setdefault(name, "2")
 
-if command[0] == "vitest" and not os.getenv("VITEST_MAX_WORKERS"):
+if os.path.basename(command[0]) == "vitest" and not os.getenv("VITEST_MAX_WORKERS"):
     end = command.index("--") if "--" in command else len(command)
     flags = {arg.partition("=")[0] for arg in command[:end]}
     if not flags.intersection({"--maxWorkers", "--max-workers"}):

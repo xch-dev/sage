@@ -33,6 +33,8 @@ mod nfts;
 mod offer;
 mod options;
 mod partial_offer;
+#[cfg(test)]
+mod selected_singleton_tests;
 mod signing;
 mod wallet_kind;
 mod xch;
@@ -324,6 +326,14 @@ impl Wallet {
         selected_coin_ids.extend(excluded_coin_ids);
 
         for &id in deltas.ids() {
+            // A pass-through NFT comes from the offer. Wallet-selected NFTs still need
+            // the current unspent coin lookup, even if a caller supplied a coin ID.
+            if let Some(nft) = spends.nfts.get(&id)
+                && nft.last()?.kind.is_settlement()
+            {
+                continue;
+            }
+
             let delta = deltas.get(&id).copied().unwrap_or_default();
             let required_amount = delta.output.saturating_sub(delta.input);
 

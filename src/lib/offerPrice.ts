@@ -56,8 +56,8 @@ export function shortAssetId(assetId: string) {
 
 function summaryUnit({ asset }: OfferAsset, unknown: string) {
   return (
-    asset.ticker ??
-    asset.name ??
+    asset.ticker ||
+    asset.name ||
     (asset.asset_id ? shortAssetId(asset.asset_id) : unknown)
   );
 }

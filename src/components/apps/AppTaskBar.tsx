@@ -3,6 +3,7 @@ import { Blocks, X } from 'lucide-react';
 import clsx from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppIcon } from '@/components/apps/AppIcon.tsx';
+import { AppNameButton } from '@/components/apps/AppNameButton';
 import { ListedSageAppView } from '@/bindings.ts';
 import { MobileNavSheet } from '@/components/MobileNavSheet.tsx';
 
@@ -261,6 +262,7 @@ export function AppTaskBar({
           }}
         >
           {orderedTabs.map((tab) => {
+            const name = tab.app.common.activeSnapshot.manifest.name;
             const isDragged =
               dragState?.draggedAppId === tab.app.common.identity.id;
 
@@ -270,8 +272,10 @@ export function AppTaskBar({
                 className={clsx('shrink-0', isDragged && 'opacity-0')}
                 style={{ width: `${tabWidthPx}px` }}
               >
-                <div
-                  role='button'
+                <AppNameButton
+                  name={name}
+                  isTab
+                  dragging={!!dragState}
                   tabIndex={0}
                   onClick={() => {
                     if (!dragState && !tab.isActive) {
@@ -330,8 +334,11 @@ export function AppTaskBar({
                     <AppIcon app={tab.app} />
                   </div>
 
-                  <span className='min-w-0 flex-1 truncate text-sm font-medium'>
-                    {tab.app.common.activeSnapshot.manifest.name}
+                  <span
+                    data-app-name
+                    className='min-w-0 flex-1 truncate text-sm font-medium'
+                  >
+                    {name}
                   </span>
 
                   <span
@@ -347,6 +354,7 @@ export function AppTaskBar({
                       variant='ghost'
                       size='icon'
                       className='h-6 w-6'
+                      onFocus={(event) => event.stopPropagation()}
                       onPointerDown={(event) => {
                         event.stopPropagation();
                       }}
@@ -358,7 +366,7 @@ export function AppTaskBar({
                       <X className='h-3.5 w-3.5' />
                     </Button>
                   </span>
-                </div>
+                </AppNameButton>
               </div>
             );
           })}

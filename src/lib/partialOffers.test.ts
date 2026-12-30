@@ -1,4 +1,4 @@
-import { OfferRecord, PartialOfferSummary } from '@/bindings';
+import { OfferRecord, OfferSummary, PartialOfferSummary } from '@/bindings';
 import BigNumber from 'bignumber.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,6 +8,7 @@ import {
   hasUnknownTerms,
   partialFillFraction,
   partialOfferedAmount,
+  remainingTrade,
 } from './partialOffers';
 
 function partial(
@@ -48,6 +49,24 @@ const assets = (...tokens: (string | null)[]) => ({
 });
 
 describe('partial offers', () => {
+  it('trades what is left of a partial offer, and all of any other', () => {
+    const summary = (partial: PartialOfferSummary | null) =>
+      ({
+        maker: [{ amount: 1000 }],
+        taker: [{ amount: 100 }],
+        partial,
+      }) as OfferSummary;
+
+    expect(remainingTrade(summary(null))).toEqual({
+      maker: [{ amount: 1000 }],
+      taker: [{ amount: 100 }],
+    });
+    expect(remainingTrade(summary(partial()))).toEqual({
+      maker: [{ amount: 750 }],
+      taker: [{ amount: 75 }],
+    });
+  });
+
   it('cancels normal offers only while they are active', () => {
     expect(canCancelOffer(record('active', null))).toBe(true);
     expect(canCancelOffer(record('expired', null))).toBe(false);

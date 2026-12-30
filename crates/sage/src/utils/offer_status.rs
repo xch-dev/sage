@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use sage_api::OfferRecordStatus;
 use sage_database::OfferStatus;
 
-use crate::Result;
+use crate::{Deadline, Result};
 
 #[derive(Debug, Clone)]
 pub struct OfferExpiration {
@@ -42,8 +42,7 @@ pub fn decode_offer_status(status: OfferRecordStatus) -> OfferStatus {
 }
 
 pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<OfferExpiration> {
-    let mut expiration_height = None::<u32>;
-    let mut expiration_timestamp = None::<u64>;
+    let mut deadline = Deadline::default();
     let mut cancellable_coins = IndexMap::new();
 
     let mut non_fast_forwardable = HashSet::new();
@@ -54,24 +53,8 @@ pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<Offe
         let output = run_puzzle(allocator, puzzle, solution)?;
         let conditions = Vec::<Condition<NodePtr>>::from_clvm(allocator, output)?;
 
-        for condition in conditions.clone() {
-            match condition {
-                Condition::AssertBeforeHeightAbsolute(cond) => {
-                    expiration_height = if let Some(old_height) = expiration_height {
-                        Some(old_height.min(cond.height))
-                    } else {
-                        Some(cond.height)
-                    };
-                }
-                Condition::AssertBeforeSecondsAbsolute(cond) => {
-                    expiration_timestamp = if let Some(old_timestamp) = expiration_timestamp {
-                        Some(old_timestamp.min(cond.seconds))
-                    } else {
-                        Some(cond.seconds)
-                    };
-                }
-                _ => {}
-            }
+        for condition in &conditions {
+            deadline.add(condition);
         }
 
         let puzzle = Puzzle::parse(allocator, puzzle);
@@ -151,8 +134,8 @@ pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<Offe
     }
 
     Ok(OfferExpiration {
-        expiration_height,
-        expiration_timestamp,
+        expiration_height: deadline.height,
+        expiration_timestamp: deadline.timestamp,
         cancellable_coins,
     })
 }

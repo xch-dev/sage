@@ -61,6 +61,15 @@ pub enum BridgeCapability {
     System(SystemBridgeCapability),
 }
 
+impl BridgeCapability {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::User(capability) => capability.key(),
+            Self::System(capability) => capability.key(),
+        }
+    }
+}
+
 define_bridge_capabilities! {
     pub enum UserBridgeCapability {
         BridgeSend => "bridge.send",
@@ -90,6 +99,7 @@ define_bridge_capabilities! {
         WalletFilterUnlockedCoins => "wallet.filter_unlocked_coins",
         WalletGetAssetCoins => "wallet.get_asset_coins",
         WalletGetAssetBalance => "wallet.get_asset_balance",
+        WalletGetTokenNames => "wallet.get_token_names",
         WalletSignCoinSpends => "wallet.sign_coin_spends",
         WalletCreateOffer => "wallet.create_offer",
         WalletSignMessage => "wallet.sign_message",

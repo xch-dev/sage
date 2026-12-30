@@ -11,7 +11,9 @@ import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
 import { NumberFormat } from '@/components/NumberFormat';
+import { unverifiedTrade } from '@/components/TakeOfferAmounts';
 import { OfferCard } from '@/components/OfferCard';
+import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import {
   isOfferHandleBlocked,
@@ -24,6 +26,8 @@ import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
+import { useOfferExpired } from '@/hooks/useOfferExpired';
+import { hasOfferExpired } from '@/lib/expiration';
 import { feeParams, isAutoFee } from '@/lib/fees';
 import { resolveOfferData } from '@/lib/offerData';
 import { partialOfferedAmount } from '@/lib/partialOffers';
@@ -93,6 +97,12 @@ export function Offer() {
     }
   };
 
+  // The status is from when the offer was loaded, so the expiry is also
+  // watched while the page is open.
+  const reachedExpiry = useOfferExpired(summary?.expiration_timestamp);
+  const isExpired = status === 'expired' || reachedExpiry;
+  const shownStatus = isExpired && status === 'active' ? 'expired' : status;
+
   const partial = summary?.partial ?? null;
   const requestedAsset = summary?.taker[0]?.asset;
   const offeredAsset = summary?.maker[0]?.asset;
@@ -137,7 +147,18 @@ export function Offer() {
       : null;
 
   const take = async () => {
-    if (!resolvedOffer || !summary) return;
+    if (!resolvedOffer || !summary || unverifiedTrade(summary)) return;
+
+    // Checked here as well as on the button, since Enter in an input also
+    // takes the offer, and the button may not have updated yet. The wallet
+    // checks it again before signing.
+    if (status === 'expired' || hasOfferExpired(summary.expiration_timestamp)) {
+      addError({
+        kind: 'invalid',
+        reason: t`This offer has expired, so it can no longer be taken.`,
+      });
+      return;
+    }
 
     if (partial && (fillError || !fillMojos)) {
       addError({
@@ -195,7 +216,8 @@ export function Offer() {
           summary && (
             <>
               <OfferCard
-                status={status ?? undefined}
+                taking
+                status={shownStatus ?? undefined}
                 summary={summary}
                 content={
                   <div className='flex flex-col space-y-1.5'>
@@ -279,6 +301,8 @@ export function Offer() {
                 }
               />
 
+              {isExpired && <OfferExpiredWarning className='mt-4' />}
+
               <OfferHandleNftWarning handleNfts={handleNfts} className='mt-4' />
 
               <div className='mt-4 flex gap-2'>
@@ -290,9 +314,10 @@ export function Offer() {
                   requiresSigning
                   onClick={take}
                   disabled={
+                    unverifiedTrade(summary) ||
                     status === 'completed' ||
                     status === 'cancelled' ||
-                    status === 'expired' ||
+                    isExpired ||
                     fillError !== null ||
                     isOfferHandleBlocked(handleNfts)
                   }

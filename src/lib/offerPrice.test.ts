@@ -115,6 +115,14 @@ describe('summarySwap units', () => {
     expect(swap?.offered.unit).toBe('aaaa...aaaa');
     expect(swap?.requested.unit).toBe('XCH');
   });
+
+  it('treats an empty ticker as none', () => {
+    const maker = [side(asset({ ticker: '', name: 'Dollar' }), 28_000)];
+    const taker = [side(asset({ ticker: '', name: '' }), 1_000)];
+    const swap = summarySwap({ maker, taker });
+    expect(swap?.offered.unit).toBe('Dollar');
+    expect(swap?.requested.unit).toBe('aaaa...aaaa');
+  });
 });
 
 describe('requestedAmountAtPrice', () => {

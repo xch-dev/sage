@@ -44,6 +44,37 @@ export function canDeleteOffer(record: OfferRecord): boolean {
   return record.status === 'completed' || record.status === 'cancelled';
 }
 
+/** Whether anything that's left of a partial offer can be taken. */
+export function canBeFilled(partial: PartialOfferSummary): boolean {
+  return (
+    partial.is_verified &&
+    BigNumber(partial.remaining_requested_amount ?? 0).gt(0)
+  );
+}
+
+/**
+ * What an offer trades from now on. The summary of a partial offer has the
+ * amounts it was made with, some of which may have been taken since.
+ */
+export function remainingTrade({
+  maker,
+  taker,
+  partial,
+}: OfferSummary): Pick<OfferSummary, 'maker' | 'taker'> {
+  if (!partial) return { maker, taker };
+
+  return {
+    maker: maker.map((offered) => ({
+      ...offered,
+      amount: partial.remaining_offered_amount,
+    })),
+    taker: taker.map((requested) => ({
+      ...requested,
+      amount: partial.remaining_requested_amount ?? 0,
+    })),
+  };
+}
+
 /** How much of what a partial offer held has been taken, from 0 to 1. */
 export function partialFillFraction(partial: PartialOfferSummary): number {
   const total = BigNumber(partial.total_offered_amount);

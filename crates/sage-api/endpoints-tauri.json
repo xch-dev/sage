@@ -6,5 +6,7 @@
   "sign_message_by_address": true,
   "send_transaction_immediately": true,
   "get_selected_theme": false,
-  "set_selected_theme": false
+  "set_selected_theme": false,
+  "set_splash_node_url": false,
+  "submit_offer_to_splash": true
 }

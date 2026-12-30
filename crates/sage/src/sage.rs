@@ -42,7 +42,7 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
+use crate::{DataDirLock, Error, Result, peers::Peers};
 
 static LOGGING_SETUP: Once = Once::new();
 
@@ -60,11 +60,14 @@ pub struct Sage {
     pub test: bool,
     /// Shared between requests so that connections are reused.
     pub http_client: reqwest::Client,
-    /// The handle recipients of transactions which haven't been submitted yet.
-    pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    /// Mint requests keep downloaded files in memory until the summary is
+    /// built. Keep one batch at a time and always take this before the spend lock.
+    pub(crate) mint_lock: Mutex<()>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
+    /// Sent the fingerprint of each wallet that is deleted.
+    pub deleted_wallets: Option<mpsc::UnboundedSender<u32>>,
     /// Whether the config and keychain can be saved. This is only the case once initialization
     /// has started, and stops if it fails, since the state in memory may then be incomplete.
     writable: bool,
@@ -85,8 +88,9 @@ impl Sage {
             unit: XCH.clone(),
             test,
             http_client: reqwest::Client::new(),
-            pending_handle_sends: Arc::default(),
+            mint_lock: Mutex::default(),
             fee_estimator: None,
+            deleted_wallets: None,
             writable: false,
             data_dir_lock: None,
         }
@@ -363,11 +367,6 @@ impl Sage {
     }
 
     pub async fn switch_wallet(&mut self) -> Result<()> {
-        self.pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .clear();
-
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
             self.switch_network().await?;
@@ -929,6 +928,7 @@ pub(crate) async fn watch_p2_puzzles(
 #[cfg(test)]
 mod tests {
     use sage_api::{DeleteDatabase, DeleteWallet};
+    use sage_config::RpcAccess;
     use tempfile::TempDir;
 
     use super::*;
@@ -948,6 +948,32 @@ mod tests {
             .iter()
             .map(|wallet| wallet.fingerprint)
             .collect()
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_rpc_access_on_disk() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        sage.set_rpc_access(RpcAccess::ReadOnly)?;
+
+        // Another file that can't be written doesn't matter.
+        fs::remove_file(dir.path().join("networks.toml"))?;
+        fs::create_dir(dir.path().join("networks.toml"))?;
+        sage.set_rpc_access(RpcAccess::PrepareOnly)?;
+        fs::remove_dir(dir.path().join("networks.toml"))?;
+        assert_eq!(load(dir.path())?.config.rpc.access, RpcAccess::PrepareOnly);
+
+        // The setting on disk is the one still in force.
+        let config = dir.path().join("config.toml");
+        let saved = fs::read_to_string(&config)?;
+        fs::remove_file(&config)?;
+        fs::create_dir(&config)?;
+        assert!(sage.set_rpc_access(RpcAccess::Full).is_err());
+        assert_eq!(sage.config.rpc.access, RpcAccess::PrepareOnly);
+        fs::remove_dir(&config)?;
+        fs::write(&config, saved)?;
+        assert_eq!(load(dir.path())?.config.rpc.access, RpcAccess::PrepareOnly);
+        Ok(())
     }
 
     #[test]
@@ -978,6 +1004,104 @@ mod tests {
 
         assert_eq!(wallet_order(&load(dir.path())?), [1, 3, 2]);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owned_nft_lookup_tracks_the_current_coin() -> Result<()> {
+        use sage_api::{GetNft, GetNfts, NftSortMode};
+
+        let dir = TempDir::new()?;
+        let mut sage = Sage::new(dir.path(), true);
+        let pool = SqlitePool::connect("sqlite::memory:").await?;
+        sqlx::migrate!("../../migrations").run(&pool).await?;
+        let db = Database::new(pool.clone());
+        sage.config.global.fingerprint = Some(1);
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint: 1,
+            ..Default::default()
+        });
+        sage.wallet = Some(Arc::new(Wallet::new(
+            db.clone(),
+            SharedDatabase::new(pool.clone()),
+            1,
+            WalletKind::Watch,
+            sage.network().genesis_challenge,
+            AggSigConstants::new(sage.network().agg_sig_me()),
+            None,
+        )));
+
+        let launcher = Bytes32::new([7; 32]);
+        sqlx::query(
+            "INSERT INTO assets (hash, kind, precision, is_visible) VALUES (?, 1, 1, TRUE)",
+        )
+        .bind(launcher.to_vec())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO nfts (asset_id, metadata, metadata_updater_puzzle_hash,
+                               royalty_puzzle_hash, royalty_basis_points)
+             SELECT id, x'80', zeroblob(32), zeroblob(32), 0 FROM assets WHERE hash = ?",
+        )
+        .bind(launcher.to_vec())
+        .execute(&pool)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO blocks (height, is_peak) VALUES (1, FALSE), (2, FALSE), (3, TRUE);
+             INSERT INTO p2_puzzles (hash, kind) VALUES (zeroblob(32), 0);",
+        )
+        .execute(&pool)
+        .await?;
+        let insert_coin = async |coin: Coin, created, spent| -> Result<()> {
+            let mut tx = db.tx().await?;
+            tx.insert_coin(CoinState::new(coin, spent, Some(created)))
+                .await?;
+            tx.update_coin(coin.coin_id(), launcher, Bytes32::default())
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        };
+
+        let nft_id = Address::new(launcher, "nft".to_string()).encode()?;
+        let mut search = GetNfts {
+            nft_id: Some(nft_id.clone()),
+            name: None,
+            collection_id: None,
+            minter_did_id: None,
+            owner_did_id: None,
+            sort_mode: NftSortMode::Name,
+            include_hidden: false,
+            offset: 0,
+            limit: 10,
+        };
+
+        let old = Coin::new(launcher, Bytes32::new([8; 32]), 1);
+        insert_coin(old, 1, Some(2)).await?;
+        let history = sage.get_nft(GetNft { nft_id }).await?.nft.unwrap();
+        assert_eq!(history.coin_id, hex::encode(old.coin_id()));
+        let away = sage.get_nfts(search.clone()).await?;
+        assert!(away.nfts.is_empty());
+        assert_eq!(away.total, 0);
+
+        let current = Coin::new(Bytes32::new([9; 32]), old.puzzle_hash, 1);
+        insert_coin(current, 3, None).await?;
+        let reacquired = sage.get_nfts(search.clone()).await?;
+        assert_eq!(reacquired.total, 1);
+        assert_eq!(reacquired.nfts.len(), 1);
+        assert_eq!(reacquired.nfts[0].coin_id, hex::encode(current.coin_id()));
+
+        sqlx::query("UPDATE assets SET is_visible = FALSE WHERE hash = ?")
+            .bind(launcher.to_vec())
+            .execute(&pool)
+            .await?;
+        assert!(sage.get_nfts(search.clone()).await?.nfts.is_empty());
+        search.include_hidden = true;
+        assert_eq!(sage.get_nfts(search.clone()).await?.total, 1);
+
+        search.nft_id = Some(Address::new(Bytes32::default(), "nft".to_string()).encode()?);
+        let other = sage.get_nfts(search).await?;
+        assert!(other.nfts.is_empty());
+        assert_eq!(other.total, 0);
         Ok(())
     }
 

@@ -1,9 +1,23 @@
 use std::collections::HashSet;
 
 use chia_wallet_sdk::prelude::*;
+use sage_database::AssetKind;
 use sage_wallet::Wallet;
 
-use crate::{Error, Result, parse_coin_ids};
+use crate::{Error, Result, parse_asset_id, parse_coin_ids};
+
+/// Parses the ID of a CAT, or of XCH. NFTs, DIDs and options share the assets table and are spent by
+/// ID in the same way, so one known to be another kind is refused.
+pub async fn parse_token_id(wallet: &Wallet, input: String) -> Result<Bytes32> {
+    let asset_id = parse_asset_id(input)?;
+
+    match wallet.db.asset_kind(asset_id).await? {
+        Some(AssetKind::Token) | None => Ok(asset_id),
+        Some(AssetKind::Nft | AssetKind::Did | AssetKind::Option) => {
+            Err(Error::MissingCat(asset_id))
+        }
+    }
+}
 
 /// The coins a caller chose to spend first (`coin_ids` on sends and cancels).
 ///

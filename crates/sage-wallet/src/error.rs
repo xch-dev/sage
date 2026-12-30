@@ -56,6 +56,9 @@ pub enum WalletError {
     #[error("Missing spend with id {0}")]
     MissingSpend(Bytes32),
 
+    #[error("Sage cannot verify the payment for this NFT trade involving a revocable token")]
+    UnverifiedAggregatePayment,
+
     #[error("Invalid partial offer: {0}")]
     InvalidPartialOffer(&'static str),
 
@@ -102,13 +105,16 @@ pub enum WalletError {
     AmountOverflow,
 
     #[error(
-        "A split must create between 1 and {} coins, not {0}",
-        MAX_SPLIT_OUTPUTS
+        "A split must create between 1 and {max} coins, not {0}",
+        max = MAX_SPLIT_OUTPUTS
     )]
     InvalidSplitOutputCount(usize),
 
     #[error("No coins were selected")]
     NoCoinsSelected,
+
+    #[error("No offers were given to combine")]
+    NoOffersToCombine,
 
     #[error("Insufficient derivations")]
     InsufficientDerivations,
@@ -246,6 +252,7 @@ impl WalletError {
             | Self::Uri(..)
             | Self::Coinset(..)
             | Self::MissingSpend(..)
+            | Self::UnverifiedAggregatePayment
             | Self::InvalidPartialOffer(..)
             | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)
@@ -259,6 +266,7 @@ impl WalletError {
             | Self::AmountOverflow
             | Self::InvalidSplitOutputCount(..)
             | Self::NoCoinsSelected
+            | Self::NoOffersToCombine
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly
@@ -293,6 +301,20 @@ impl WalletError {
             | Self::ClawbackUnconfirmed(..)
             | Self::TryFromInt(..) => false,
         }
+    }
+
+    /// Whether the spendable coins can't cover the amount. Combining coins can fix
+    /// [`CoinSelectionError::ExceededMaxCoins`], so it doesn't count.
+    pub fn is_insufficient_funds(&self) -> bool {
+        matches!(
+            self,
+            Self::InsufficientFunds
+                | Self::InsufficientCoins {
+                    error: CoinSelectionError::NoSpendableCoins
+                        | CoinSelectionError::InsufficientBalance(_),
+                    ..
+                }
+        )
     }
 }
 
