@@ -394,21 +394,37 @@ async fn test_forged_reserved_coins() -> anyhow::Result<()> {
 
 #[test(tokio::test)]
 async fn test_reserve_many_kinds_of_assets() -> anyhow::Result<()> {
-    reserve_many_kinds_of_assets(false).await
+    reserve_many_kinds_of_assets(ReservedTrade::Ordinary).await
+}
+
+#[test(tokio::test)]
+async fn test_reserve_many_kinds_of_assets_with_revocable_token() -> anyhow::Result<()> {
+    reserve_many_kinds_of_assets(ReservedTrade::RevocableWithoutMakerRoyalties).await
 }
 
 #[test(tokio::test)]
 async fn test_reject_reserved_nft_trade_with_revocable_royalty() -> anyhow::Result<()> {
-    reserve_many_kinds_of_assets(true).await
+    reserve_many_kinds_of_assets(ReservedTrade::RevocableWithMakerRoyalties).await
 }
 
-async fn reserve_many_kinds_of_assets(revocable: bool) -> anyhow::Result<()> {
+enum ReservedTrade {
+    Ordinary,
+    RevocableWithoutMakerRoyalties,
+    RevocableWithMakerRoyalties,
+}
+
+async fn reserve_many_kinds_of_assets(trade: ReservedTrade) -> anyhow::Result<()> {
     let mut alice = TestWallet::new(4000).await?;
     let paid = issue(&mut alice).await?;
     let (_vault, mut wallet) = open_vault(&alice, &[2000]).await?;
     let keys = [key(1).sk];
 
-    let hidden = revocable.then_some(wallet.puzzle_hash);
+    let hidden = match trade {
+        ReservedTrade::Ordinary => None,
+        _ => Some(wallet.puzzle_hash),
+    };
+    // Only the requested NFT charges royalties in the asset the vault offers.
+    let maker_royalties = !matches!(trade, ReservedTrade::RevocableWithoutMakerRoyalties);
     let (coin_spends, token) = wallet
         .wallet
         .issue_cat_with_hidden_puzzle_hash(500, 0, None, hidden)
@@ -416,18 +432,22 @@ async fn reserve_many_kinds_of_assets(revocable: bool) -> anyhow::Result<()> {
     transact_for_vault(&wallet, coin_spends, &keys).await?;
     wait_for_sync(&mut wallet).await?;
 
-    let mint = |royalty| WalletNftMint {
+    let mint = |royalty, royalty_basis_points| WalletNftMint {
         metadata: NftMetadata::default(),
         p2_puzzle_hash: None,
         royalty_puzzle_hash: Some(royalty),
-        royalty_basis_points: 1000,
+        royalty_basis_points,
     };
     let (coin_spends, did) = wallet.wallet.create_did(0).await?;
     transact_for_vault(&wallet, coin_spends, &keys).await?;
     wait_for_sync(&mut wallet).await?;
     let (coin_spends, mine) = wallet
         .wallet
-        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint(wallet.puzzle_hash)])
+        .bulk_mint_nfts(
+            0,
+            did.info.launcher_id,
+            vec![mint(wallet.puzzle_hash, 1000)],
+        )
         .await?;
     transact_for_vault(&wallet, coin_spends, &keys).await?;
     wait_for_sync(&mut wallet).await?;
@@ -437,7 +457,14 @@ async fn reserve_many_kinds_of_assets(revocable: bool) -> anyhow::Result<()> {
     wait_for_sync(&mut alice).await?;
     let (coin_spends, theirs) = alice
         .wallet
-        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint(alice.puzzle_hash)])
+        .bulk_mint_nfts(
+            0,
+            did.info.launcher_id,
+            vec![mint(
+                alice.puzzle_hash,
+                if maker_royalties { 1000 } else { 0 },
+            )],
+        )
         .await?;
     alice.transact(coin_spends).await?;
     wait_for_sync(&mut alice).await?;
@@ -505,10 +532,11 @@ async fn reserve_many_kinds_of_assets(revocable: bool) -> anyhow::Result<()> {
         .fold(assertions[0].clone(), |a, b| {
             a.intersection(b).copied().collect()
         });
-    // The CAT, the NFT, and royalties in XCH and in the offered token.
-    assert!(common.len() >= 4);
+    // The CAT and NFT, plus the royalties in XCH and the offered token when due.
+    let expected = if maker_royalties { 4 } else { 2 };
+    assert!(common.len() >= expected);
 
-    let taken = if revocable {
+    let taken = if matches!(trade, ReservedTrade::RevocableWithMakerRoyalties) {
         // Settlement announcements cannot prove a revocable royalty was paid.
         assert!(matches!(
             alice.wallet.take_offer(offer.clone(), 0).await,
