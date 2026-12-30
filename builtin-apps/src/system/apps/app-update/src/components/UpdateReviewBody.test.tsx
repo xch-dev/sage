@@ -68,11 +68,14 @@ type Network = {
 };
 const nowhere: Network = { whitelist: [], whitelistByNetwork: {} };
 
-/** An app whose update also needs `required`. */
+/** An app whose update also needs `required`. It keeps the websites in `keeps`. */
 function review({
   required = 'wallet.get_contacts',
   level = 'readOnly' as string | null,
   has = nowhere,
+  keeps = has,
+  damaged = false,
+  reads = [] as string[],
   adds = nowhere,
 }) {
   const manifest = {
@@ -82,28 +85,33 @@ function review({
       network: { whitelist: { required: [], optional: [] } },
     },
   };
+  const pendingUpdate = {
+    kept: { level, capabilities: reads, network: keeps },
+    manifest,
+    manifestHash: 'hash',
+    decision: {
+      kind: 'review',
+      requiredUserGrantableCapabilities: [required],
+      requiredNetworkWhitelist: adds.whitelist,
+      requiredNetworkWhitelistByNetwork: adds.whitelistByNetwork,
+    },
+  };
   const app = {
     common: {
       identity: { id: 'app' },
       activeSnapshot: { manifest },
-      grantedPermissions: { level, capabilities: [], network: has },
+      grantedPermissions: { level, capabilities: reads, network: has },
     },
-    pendingUpdate: {
-      level,
-      manifest,
-      manifestHash: 'hash',
-      decision: {
-        kind: 'review',
-        requiredUserGrantableCapabilities: [required],
-        requiredNetworkWhitelist: adds.whitelist,
-        requiredNetworkWhitelistByNetwork: adds.whitelistByNetwork,
-      },
-    },
+    pendingUpdate,
   };
+  // Its own permissions can't be read, only what the update keeps.
+  const damagedApp = { id: 'app', appDir: '', error: 'damaged' };
   return {
     definitions,
     updateContext: {
-      target: { kind: 'installed', app },
+      target: damaged
+        ? { kind: 'recoverable', app: damagedApp, pendingUpdate }
+        : { kind: 'installed', app },
       preview: { manifest: { kind: 'full', manifest } },
       compatibility: null,
     },
@@ -146,6 +154,43 @@ describe('UpdateReviewBody', () => {
     [
       'a website, but nothing from the level',
       {
+        required: 'storage.persistent_webview',
+        has: { ...nowhere, whitelist: [site] },
+      },
+      false,
+    ],
+    [
+      'a website that the update drops',
+      { has: { ...nowhere, whitelist: [site] }, keeps: nowhere },
+      false,
+    ],
+    [
+      'a website, and something it could read before',
+      {
+        required: 'storage.persistent_webview',
+        reads: ['wallet.get_contacts'],
+        has: { ...nowhere, whitelist: [site] },
+      },
+      true,
+    ],
+    ['no website, for a damaged app', { damaged: true }, false],
+    [
+      'a website that a damaged app keeps while it gains contacts',
+      { damaged: true, has: { ...nowhere, whitelist: [site] } },
+      true,
+    ],
+    [
+      'a website that a damaged app keeps on one network',
+      {
+        damaged: true,
+        has: { ...nowhere, whitelistByNetwork: { mainnet: [site] } },
+      },
+      true,
+    ],
+    [
+      'a website that a damaged app keeps, but nothing from the level',
+      {
+        damaged: true,
         required: 'storage.persistent_webview',
         has: { ...nowhere, whitelist: [site] },
       },

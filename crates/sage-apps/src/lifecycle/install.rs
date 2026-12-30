@@ -268,6 +268,21 @@ where
     Ok(installed)
 }
 
+/// Saves an installed app, as installing it does.
+#[cfg(test)]
+pub(crate) async fn insert_app_for_test(db: &crate::AppsDb, app: &crate::SharedSageApp) {
+    let app = app.with(crate::SageApp::clone_for_rollback).unwrap();
+    let app = app.as_user().unwrap();
+    let common = app.common();
+    let storage_id = db.register_storage(common.storage()).await.unwrap();
+    let mut tx = db.begin_immediate().await.unwrap();
+    let origin_id = tx.register_origin(common.origin_id(), storage_id).await;
+    tx.insert_user_app(app, storage_id, origin_id.unwrap())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 pub fn fresh_origin_id(app_id: &str) -> String {
     format!("{}.{}", Uuid::new_v4(), app_id)
 }

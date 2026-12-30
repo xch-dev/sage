@@ -263,7 +263,7 @@ pub(crate) async fn rotate_app_storage_and_origin(
 
     let next_origin_id = fresh_origin_id(&app_id);
 
-    let manager = AppMutationManager::new(app_handle, apps_state);
+    let manager = AppMutationManager::new(apps_state);
 
     manager
         .mutate_shared_app(app, |ctx| {

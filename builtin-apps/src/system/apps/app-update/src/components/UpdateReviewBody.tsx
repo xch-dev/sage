@@ -54,7 +54,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
       : null;
 
   // An update that needs more than the app's level waits until the user picks its access again.
-  const currentLevel: AccessLevel | null = pendingUpdate?.level ?? null;
+  const currentLevel: AccessLevel | null = pendingUpdate?.kept.level ?? null;
   const unavailable = useMemo(
     () =>
       unavailableLevels(
@@ -101,22 +101,22 @@ export function UpdateReviewBody({ state, onReload }: any) {
         : required;
     }, [pendingUpdate, level, needsNewLevel, state.definitions]);
 
+  // What the app will have, which is also known for a damaged app.
+  const kept: SageGrantedPermissionsInput | undefined = pendingUpdate?.kept;
   const contactsWebsites =
-    reachesWebsites(additionalGrantedPermissions.network) ||
-    reachesWebsites(installedApp?.common.grantedPermissions.network);
+    reachesWebsites(kept?.network) ||
+    reachesWebsites(additionalGrantedPermissions.network);
 
-  // A damaged app's permissions aren't known here, so it may read something.
   const readsSomething =
-    !installedApp ||
-    (currentLevel !== null &&
-      capabilitiesAtLevel(
-        [
-          ...installedApp.common.grantedPermissions.capabilities,
-          ...additionalGrantedPermissions.capabilities,
-        ],
-        state.definitions,
-        currentLevel,
-      ).length > 0);
+    currentLevel !== null &&
+    capabilitiesAtLevel(
+      [
+        ...(kept?.capabilities ?? []),
+        ...additionalGrantedPermissions.capabilities,
+      ],
+      state.definitions,
+      currentLevel,
+    ).length > 0;
 
   async function close() {
     const client = await getSageSystemClient();

@@ -1,11 +1,10 @@
-use sage_auth::AccessLevel;
 use serde::Serialize;
 use specta::Type;
 
 use crate::{
-    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageNetworkWhitelistEntry,
-    SageRequestedPermissions, UserBridgeCapability, UserSageAppPendingUpdate,
-    get_user_capability_definition,
+    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageGrantedPermissionsInput,
+    SageNetworkWhitelistEntry, SageRequestedPermissions, UserBridgeCapability,
+    UserSageAppPendingUpdate, get_user_capability_definition,
 };
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -14,8 +13,8 @@ pub struct UserSageAppPendingUpdateView {
     app_url: SageAppUrl,
     manifest_hash: String,
     manifest: SageAppPackageManifest,
-    /// The access level the user fixed the app to, if they did.
-    level: Option<AccessLevel>,
+    /// What the app has after the update, before what the user agrees to in the review.
+    kept: SageGrantedPermissionsInput,
     decision: UserSageAppPendingUpdateDecisionView,
 }
 
@@ -45,7 +44,7 @@ impl UserSageAppPendingUpdateView {
             app_url: value.app_url().clone(),
             manifest_hash: value.manifest_hash().to_string(),
             manifest: value.manifest().clone(),
-            level: active_grants.level(),
+            kept: (active_grants, value.manifest().permissions()).into(),
             decision: UserSageAppPendingUpdateDecisionView::from_pending_update(
                 active_grants,
                 value.manifest().permissions(),

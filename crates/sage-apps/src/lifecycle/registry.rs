@@ -42,7 +42,7 @@ mod tests {
     use crate::{
         FakeInstallSource, ListedSageApp, SageAppManifestFile, SageAppPackageManifest,
         SageAppPackageManifestParts, SageGrantedPermissionsInput, SageRequestedPermissions,
-        SharedSageApp, UserSageAppSource, install_app_from_source_for_test,
+        SharedSageApp, UserSageAppSource, insert_app_for_test, install_app_from_source_for_test,
     };
 
     fn sample_manifest_file(path: &str, size: u64) -> SageAppManifestFile {
@@ -83,25 +83,9 @@ mod tests {
         .await
         .unwrap();
 
-        let storage_id = db
-            .register_storage(installed.common().storage())
-            .await
-            .unwrap();
-
-        let mut tx = db.begin_immediate().await.unwrap();
-
-        let origin_row_id = tx
-            .register_origin(installed.common().origin_id(), storage_id)
-            .await
-            .unwrap();
-
-        tx.insert_user_app(&installed, storage_id, origin_row_id)
-            .await
-            .unwrap();
-
-        tx.commit().await.unwrap();
-
-        SharedSageApp::new(installed.into_sage_app())
+        let app = SharedSageApp::new(installed.into_sage_app());
+        insert_app_for_test(db, &app).await;
+        app
     }
 
     fn without_system_apps(listed: Vec<ListedSageApp>) -> Vec<ListedSageApp> {

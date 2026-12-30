@@ -24,7 +24,7 @@ pub(crate) async fn check_app_update_inner(
     };
 
     let app = resolved.clone_app_for_operation();
-    let mutation_manager = AppMutationManager::new(app_handle, apps_state);
+    let mutation_manager = AppMutationManager::new(apps_state);
 
     let preview = match preview_app_update(&resolved).await? {
         AppUpdatePreviewResult::None => {

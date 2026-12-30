@@ -174,7 +174,7 @@ async fn create_runtime_for_app(
 
     if apply_user_lifecycle {
         rotate_incognito_app_storage_and_origin_if_needed(app_handle, apps_state, &app).await?;
-        mark_origin_may_contain_secrets_if_needed(app_handle, apps_state, &app).await?;
+        mark_origin_may_contain_secrets_if_needed(apps_state, &app).await?;
     }
 
     let sage_window = get_sage_window(app_handle)?;
@@ -424,7 +424,6 @@ window.__SAGE_APPS_COMMS_DEBUG__ = true;
 }
 
 async fn mark_origin_may_contain_secrets_if_needed(
-    app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app: &SharedSageApp,
 ) -> Result<(), String> {
@@ -439,7 +438,7 @@ async fn mark_origin_may_contain_secrets_if_needed(
         return Ok(());
     }
 
-    let manager = AppMutationManager::new(app_handle, apps_state);
+    let manager = AppMutationManager::new(apps_state);
 
     manager
         .mutate_shared_app(app, |ctx| {

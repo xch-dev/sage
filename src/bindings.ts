@@ -4097,7 +4097,13 @@ export type SageAppUrlPreview = { appUrl: SageAppUrl; manifestHash: string; mani
 export type SageAppView = ({ kind: "system" } & SystemSageAppView) | ({ kind: "user" } & UserSageAppView)
 export type SageAppWalletScope = { kind: "allWallets" } | { kind: "selectedWallets"; fingerprints: number[] }
 export type SageAppsError = { kind: ErrorKind; reason: string }
+export type SageGrantedNetworkPermissionsInput = { whitelist?: SageNetworkWhitelistEntry[]; whitelistByNetwork?: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type SageGrantedNetworkPermissionsView = { whitelist: SageNetworkWhitelistEntryView[]; whitelistByNetwork?: Partial<{ [key in string]: SageNetworkWhitelistEntryView[] }> }
+export type SageGrantedPermissionsInput = { 
+/**
+ * Limits the wallet capabilities in `capabilities`, and stops the app from asking for more.
+ */
+level: AccessLevel | null; capabilities: UserBridgeCapability[]; network: SageGrantedNetworkPermissionsInput }
 export type SageGrantedPermissionsView = { level: AccessLevel | null; capabilities: UserBridgeCapability[]; network: SageGrantedNetworkPermissionsView }
 export type SageGrantedSystemPermissionsView = { capabilities: SystemBridgeCapability[] }
 export type SageNetworkWhitelistEntry = { scheme: string; host: string }
@@ -4874,9 +4880,9 @@ export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantable
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
 export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; 
 /**
- * The access level the user fixed the app to, if they did.
+ * What the app has after the update, before what the user agrees to in the review.
  */
-level: AccessLevel | null; decision: UserSageAppPendingUpdateDecisionView }
+kept: SageGrantedPermissionsInput; decision: UserSageAppPendingUpdateDecisionView }
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }
 export type UserSageAppView = { common: SageAppCommonView; source: UserSageAppSource; pendingUpdate?: UserSageAppPendingUpdateView | null }
 /**
