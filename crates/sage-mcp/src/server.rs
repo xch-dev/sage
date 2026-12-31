@@ -285,16 +285,20 @@ async fn serve_agent(
     Extension(authenticated): Extension<AuthenticatedAgent>,
     request: Request,
 ) -> Response {
-    // Not a GET, whose stream stays open until the server stops.
+    // Not a GET, since most of those streams stay open until the server stops.
     let answering = (request.method() == Method::POST)
         .then(|| services.answering.upgrade())
         .flatten();
     let service = services.for_agent(&authenticated.agent.id);
-    let (parts, body) = service.handle(request).await.into_parts();
-    let body = Body::new(body).into_data_stream().inspect(move |_| {
-        let _ = &answering;
-    });
-    Response::from_parts(parts, Body::from_stream(body))
+    let response = service.handle(request).await.map(Body::new);
+    if answering.is_none() {
+        return response;
+    }
+    response.map(|body| {
+        Body::from_stream(body.into_data_stream().inspect(move |_| {
+            let _ = &answering;
+        }))
+    })
 }
 
 async fn authenticate(State(db): State<AgentStore>, mut request: Request, next: Next) -> Response {

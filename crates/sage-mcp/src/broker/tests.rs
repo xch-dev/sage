@@ -522,7 +522,7 @@ async fn calls_follow_the_running_server_and_not_run_on_startup() {
     f.broker.shut();
     assert!(f.waiting().await.is_empty());
     let refused = f.call("send_xch", &send("2"), soon()).await;
-    assert_eq!(refused.unwrap_err().code, "unauthorized");
+    assert_eq!(refused, Err(CloseReason::ServerOff.error()));
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
 
     f.broker.open();
@@ -546,6 +546,32 @@ async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
     // It never ran, so asking again opens a new dialog.
     assert_ne!(f.ask("sign_message", &f.message("hi").await).await, id);
+}
+
+#[tokio::test]
+async fn stopping_answers_for_an_approved_call_that_is_still_running() {
+    let f = Fixture::new().await;
+    for (tool, arguments, decision, warns) in [
+        ("send_xch", send("1"), approve_fee("9000"), true),
+        ("sign_message", f.message("hi").await, approve(), false),
+    ] {
+        let id = f.ask(tool, &arguments).await;
+        let wallet = f.sage.write().await;
+        f.broker.resolve(&id, decision).unwrap();
+        let stop = async {
+            sleep(Duration::from_millis(50)).await;
+            f.broker.shut();
+        };
+        let told = async { tokio::join!(f.collect(&id), stop).0 };
+        let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+        let error = told.expect("it answers while the call runs").unwrap_err();
+        assert!(error.message.contains("stopped the agent server"));
+        assert_eq!(error.message.contains("get_transactions"), warns);
+
+        f.broker.open();
+        drop(wallet);
+        assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+    }
 }
 
 #[tokio::test]

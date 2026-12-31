@@ -37,7 +37,7 @@ impl AgentCallerSource {
             CallerLookupError::Unavailable("the agents database can't be read".to_string())
         };
         if !self.serving.load(Ordering::SeqCst) {
-            return Err(CallerLookupError::Revoked);
+            return Err(CallerLookupError::ServerStopped);
         }
         let agent = self
             .store
@@ -117,7 +117,10 @@ mod tests {
         assert_eq!(source.resolve().await, Ok(expected));
 
         serving.store(false, Ordering::SeqCst);
-        assert_eq!(source.resolve().await, Err(CallerLookupError::Revoked));
+        assert_eq!(
+            source.resolve().await,
+            Err(CallerLookupError::ServerStopped)
+        );
         serving.store(true, Ordering::SeqCst);
 
         store.delete_agent(&agent.id).await.unwrap();

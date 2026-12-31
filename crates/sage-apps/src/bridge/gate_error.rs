@@ -41,7 +41,10 @@ pub(crate) fn gate_error(
             BridgeMethodHandleError::invalid_request(format!("{}: {reason}", method.name()))
         }
         // Apps can't be paused.
-        Refusal::ApprovalInvalid | Refusal::CallerPaused | Refusal::CallerUnavailable(_) => {
+        Refusal::ApprovalInvalid
+        | Refusal::CallerPaused
+        | Refusal::ServerStopped
+        | Refusal::CallerUnavailable(_) => {
             BridgeMethodHandleError::internal_error(format!("{} failed: {refusal}", method.name()))
         }
     }

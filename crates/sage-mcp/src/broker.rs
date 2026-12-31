@@ -795,6 +795,15 @@ impl AgentBroker {
                 if record.is_finished() {
                     break;
                 }
+                // It was already approved, so it may still finish. The agent hears that now, since
+                // its connection is about to close.
+                if !self.0.serving.load(Ordering::SeqCst) {
+                    let mut error = CloseReason::ServerOff.error();
+                    if sends(record.identity.tool) {
+                        error.add(MAY_HAVE_BEEN_SENT);
+                    }
+                    return Err(error);
+                }
                 if timed_out {
                     return Ok(CallOutcome::Waiting {
                         request_id: id.to_string(),
@@ -825,10 +834,6 @@ impl AgentBroker {
         };
 
         let withheld = match caller {
-            // A stopped server lets nobody in, which isn't the same as revoking this agent.
-            Err(_) if !self.0.serving.load(Ordering::SeqCst) => {
-                Some(CloseReason::ServerOff.error())
-            }
             Err(err) => Some(refused(&err.into())),
             Ok(caller)
                 if *ran
@@ -1034,6 +1039,7 @@ impl AgentBroker {
                 Progress::Running { cancelled, closed } => {
                     cancelled.store(true, Ordering::SeqCst);
                     *closed = Some(reason);
+                    record.changed.send_replace(());
                 }
                 Progress::Finished { outcome, .. } => {
                     if reason == CloseReason::Revoked {
