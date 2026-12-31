@@ -19,7 +19,7 @@ export function parsePairingUri(value: string): PairingUri | null {
   const [, topic, query] = /^wc:([0-9a-f]{64})@2\?(.+)$/.exec(value) ?? [];
   if (!topic) return null;
 
-  // A repeated parameter could be read differently here and in the library
+  // It's unclear which value of a repeated parameter the site meant
   const params = new URLSearchParams(query);
   const known = ['relay-protocol', 'symKey', 'expiryTimestamp'];
   if (known.some((name) => params.getAll(name).length > 1)) return null;

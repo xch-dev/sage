@@ -103,11 +103,11 @@ sage:connect?uri=<percent-encoded wc: URI>
 
 Starts pairing with a site, for an "Open in Sage" button beside its WalletConnect QR code. Sage asks "Open this link?" first, and nothing reaches WalletConnect until the user agrees. The site's request then opens Sage's usual connection dialog, which shows who is asking. The site gets no access unless the user approves that too.
 
-| Parameter | Required | Description                                                                |
-| --------- | -------- | -------------------------------------------------------------------------- |
-| `uri`     | Yes      | A WalletConnect v2 pairing URI, percent-encoded, at most 2,048 characters. |
+| Parameter | Required | Description                                                                                |
+| --------- | -------- | ------------------------------------------------------------------------------------------ |
+| `uri`     | Yes      | A WalletConnect v2 pairing URI, percent-encoded. At most 2,048 characters before encoding. |
 
-The URI must have the form `wc:<topic>@2?relay-protocol=irn&symKey=<key>`, where the topic and key are 64 lowercase hex digits each. `expiryTimestamp` is optional, and other parameters are ignored. It has its own `?` and `&`, so it must be encoded as a whole, or the link is invalid:
+The URI must have the form `wc:<topic>@2?relay-protocol=irn&symKey=<key>`, where the topic and key are 64 lowercase hex digits each. `expiryTimestamp` is optional, but a malformed one makes the link invalid. Other parameters are ignored. It has its own `?` and `&`, so it must be encoded as a whole, or the link is invalid:
 
 ```js
 const { uri } = await signClient.connect({ optionalNamespaces });
@@ -123,13 +123,13 @@ link.href = `sage:connect?uri=${encodeURIComponent(uri)}`;
 
 The URI holds a secret, so Sage doesn't show it. Sage doesn't register the `wc:` scheme, which several wallets can claim.
 
-| Case                                            | What the user sees                                                                               |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `expiryTimestamp` has passed                    | `This connection link has expired. Get a new one from the site`                                  |
-| Another connection is in progress               | `Sage is already connecting to a site`                                                           |
-| Within 10 seconds of canceling a `connect` link | `You just canceled a connection link. Wait 10 seconds, then retry`. Each link restarts the wait. |
-| The URI was already used to connect             | An error asking for a new link                                                                   |
-| No request arrives within 30 seconds            | An error saying so. A request that comes later is refused                                        |
+| Case                                            | What the user sees                                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `expiryTimestamp` has passed                    | `This connection link has expired. Get a new one from the site`                                                                             |
+| Another connection is in progress               | `Sage is already connecting to a site`                                                                                                      |
+| Within 10 seconds of canceling a `connect` link | `You just canceled a connection link. Wait 10 seconds, then retry`. Each link restarts the wait. Scanned and pasted links aren't held back. |
+| The URI was already used to connect             | An error asking for a new link                                                                                                              |
+| No request arrives within 30 seconds            | An error saying so. A request that comes later is refused                                                                                   |
 
 ## Links inside Sage
 

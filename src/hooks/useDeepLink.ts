@@ -61,7 +61,7 @@ export function useDeepLink() {
         if (result.error === 'unsupported_action' && result.action) {
           const action = result.action;
           toast.error(t`Unsupported deep link action: ${action}`, {
-            toastId: 'link-invalid',
+            toastId: 'link-unsupported',
           });
         } else {
           toast.error(t`Invalid deep link`, { toastId: 'link-invalid' });

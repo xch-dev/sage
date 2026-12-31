@@ -762,7 +762,6 @@ describe('WalletConnectProvider pairing', () => {
     expect(context.connecting).toBe(false);
     expect(reasons()).toEqual([expect.stringContaining("didn't arrive")]);
 
-    // The first wait's timer doesn't end the second
     await startPairing();
     expect(pairFn).toHaveBeenCalledTimes(2);
     await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS - 1));
@@ -864,6 +863,21 @@ describe('WalletConnectProvider pairing', () => {
     const again = proposal();
     again.params.pairingTopic = 'a1'.repeat(32);
     await emit('session_proposal', again);
+    expect(screen.getByText('Connect to a site')).toBeTruthy();
+  });
+
+  it("doesn't refuse a retry because of a failed attempt's timer", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await renderProvider();
+    vi.useFakeTimers();
+    pairFn.mockRejectedValueOnce(new Error('offline'));
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS - 5_000));
+    const request = proposal();
+    request.params.pairingTopic = 'a1'.repeat(32);
+    await emit('session_proposal', request);
     expect(screen.getByText('Connect to a site')).toBeTruthy();
   });
 

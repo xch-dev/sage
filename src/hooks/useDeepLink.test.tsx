@@ -250,7 +250,7 @@ describe('useDeepLink', () => {
       await open('sage:create_offer?x=1');
       expect(mocks.toast.error).toHaveBeenCalledWith(
         'Unsupported deep link action: create_offer',
-        { toastId: 'link-invalid' },
+        { toastId: 'link-unsupported' },
       );
     });
 
@@ -494,7 +494,10 @@ describe('useDeepLink', () => {
       const hook = await mount();
       await arrive(connect(`${pairing()}&expiryTimestamp=1700000000`));
       expect(hook.result.current.linkToConfirm).toBeNull();
-      expect(mocks.toast.error).toHaveBeenCalledTimes(1);
+      expect(mocks.toast.error).toHaveBeenCalledExactlyOnceWith(
+        'This connection link has expired. Get a new one from the site',
+        { toastId: 'connect-expired' },
+      );
 
       await arrive(connect(`${pairing()}&expiryTimestamp=1700000300`));
       expect(hook.result.current.linkToConfirm).not.toBeNull();
@@ -536,6 +539,10 @@ describe('useDeepLink', () => {
         vi.setSystemTime(Date.now() + 9_000);
         await arrive(connect(pairing(topic)));
         expect(hook.result.current.linkToConfirm).toBeNull();
+        expect(mocks.toast.info).toHaveBeenLastCalledWith(
+          'You just canceled a connection link. Wait 10 seconds, then retry',
+          { toastId: 'connect-cooldown' },
+        );
       }
 
       vi.setSystemTime(Date.now() + 10_000);

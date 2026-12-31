@@ -406,6 +406,8 @@ describe('connect links', () => {
     ['a short key', PAIRING.slice(0, -1)],
     ['a long key', `${PAIRING}0`],
     ['two keys', `${PAIRING}&symKey=${'c3'.repeat(32)}`],
+    ['two relays', `${PAIRING}&relay-protocol=irn`],
+    ['two expiries', `${PAIRING}&expiryTimestamp=1&expiryTimestamp=2`],
     ['no relay', `wc:${TOPIC}@2?symKey=${KEY}`],
     ['another relay', PAIRING.replace('irn', 'waku')],
     ['a malformed expiry', `${PAIRING}&expiryTimestamp=soon`],
