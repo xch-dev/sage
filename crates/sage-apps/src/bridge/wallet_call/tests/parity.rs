@@ -161,7 +161,8 @@ impl Both {
         store.insert_agent(&agent, &token.hash()).await.unwrap();
         let gate = Gate::new(bridge.state.clone());
         let broker = AgentBroker::new(gate, store, Arc::new(NoHost));
-        let server = start_agent_server(broker.clone(), "1".to_string(), 0).await;
+        let server =
+            start_agent_server(broker.clone(), "1".to_string(), 0, bridge.dir.path()).await;
         let server = server.unwrap();
         let mcp = Mcp::connect(server.port(), &token).await;
         Self {
@@ -444,7 +445,12 @@ async fn stopping_the_server_ends_a_waiting_request() {
     assert!(both.broker.pending().await.unwrap().is_empty());
 
     // Starting again doesn't bring it back.
-    let server = start_agent_server(both.broker.clone(), "1".to_string(), 0);
+    let server = start_agent_server(
+        both.broker.clone(),
+        "1".to_string(),
+        0,
+        both.bridge.dir.path(),
+    );
     let server = server.await.unwrap();
     let mcp = Mcp::connect(server.port(), &both.token).await;
     let id = json!({ "requestId": pending.id });

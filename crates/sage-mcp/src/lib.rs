@@ -4,6 +4,7 @@
 mod agent;
 mod broker;
 mod caller;
+mod launcher;
 mod schema;
 mod server;
 mod store;
@@ -14,6 +15,7 @@ mod tools;
 
 pub use agent::*;
 pub use broker::*;
+pub use launcher::*;
 pub use server::*;
 pub use store::*;
 pub use token::*;

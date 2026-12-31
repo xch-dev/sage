@@ -53,7 +53,7 @@ aws-lc-rs = { version = "1", features = ["bindgen"] }
 [dev-dependencies]
 toml = { workspace = true }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 sage-apps = { workspace = true }

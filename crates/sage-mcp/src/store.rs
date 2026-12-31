@@ -194,6 +194,13 @@ impl AgentStore {
         row.as_ref().map(agent_from_row).transpose()
     }
 
+    pub(crate) async fn token_hashes(&self) -> Result<Vec<String>> {
+        sqlx::query_scalar("SELECT token_hash FROM sage_agents")
+            .fetch_all(&self.pool)
+            .await
+            .context("failed to list agent tokens")
+    }
+
     /// Saves the user's edit, unless the agent changed since it was `expected_updated_at_ms`. An
     /// edit replaces the whole grant, so it would undo a permission granted meanwhile.
     pub async fn update_agent(

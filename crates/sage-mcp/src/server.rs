@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     io,
     net::{Ipv4Addr, SocketAddr},
+    path::Path,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -48,8 +49,9 @@ use tokio::{
 use tracing::{debug, error, warn};
 
 use crate::{
-    Agent, AgentBroker, AgentRef, AgentStore, AgentToken, AgentTool, CallOutcome, ToolError,
-    ToolKind, agent_tools, find_agent_tool, permissions_json, unix_timestamp_ms,
+    Agent, AgentBroker, AgentRef, AgentStore, AgentToken, AgentTool, CallOutcome, LauncherEndpoint,
+    LauncherListener, ToolError, ToolKind, agent_tools, find_agent_tool, no_sockets_here,
+    permissions_json, serve_launchers, unix_timestamp_ms,
 };
 
 const INSTRUCTIONS: &str = "Tools act on the wallet that is currently open in Sage. \
@@ -63,7 +65,7 @@ const INSTRUCTIONS: &str = "Tools act on the wallet that is currently open in Sa
 const MAX_WAIT: Duration = Duration::from_secs(45);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long stopping waits for agents to hear why their calls ended.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 const LAST_USED_RESOLUTION_MS: i64 = 60_000;
 
 #[derive(Debug, Clone)]
@@ -76,6 +78,13 @@ struct AuthenticatedAgent {
 pub struct AgentServerHandle {
     broker: AgentBroker,
     local_addr: SocketAddr,
+    http: ServerTask,
+    /// Serves `sage --mcp`, unless the system can't have a socket where Sage keeps its data.
+    launchers: Option<ServerTask>,
+}
+
+#[derive(Debug)]
+struct ServerTask {
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -93,6 +102,17 @@ impl AgentServerHandle {
     /// Stops the server, after ending what agents are waiting for.
     pub async fn stop(self) {
         self.broker.shut();
+        let launchers = async {
+            if let Some(launchers) = self.launchers {
+                launchers.stop().await;
+            }
+        };
+        tokio::join!(self.http.stop(), launchers);
+    }
+}
+
+impl ServerTask {
+    async fn stop(self) {
         let _ = self.shutdown.send(());
         let mut task = self.task;
         match timeout(SHUTDOWN_TIMEOUT, &mut task).await {
@@ -121,10 +141,10 @@ fn agent_router(broker: AgentBroker, version: String) -> Router {
 
 /// How much of the server one program on this computer can tie up.
 #[derive(Debug, Clone, Copy)]
-struct ConnectionLimits {
+pub(crate) struct ConnectionLimits {
     /// How long a connection may take to send a request's headers, or stay idle between requests.
-    header_timeout: Duration,
-    connections: usize,
+    pub(crate) header_timeout: Duration,
+    pub(crate) connections: usize,
 }
 
 const CONNECTION_LIMITS: ConnectionLimits = ConnectionLimits {
@@ -132,25 +152,39 @@ const CONNECTION_LIMITS: ConnectionLimits = ConnectionLimits {
     connections: 256,
 };
 
+/// Listens on `port`, and for launchers that look for the Sage with its data in `root`.
 pub async fn start_agent_server(
     broker: AgentBroker,
     version: String,
     port: u16,
+    root: &Path,
 ) -> anyhow::Result<AgentServerHandle> {
-    start_limited_server(broker, version, port, CONNECTION_LIMITS).await
+    start_limited_server(broker, version, port, root, CONNECTION_LIMITS).await
 }
 
 async fn start_limited_server(
     broker: AgentBroker,
     version: String,
     port: u16,
+    root: &Path,
     limits: ConnectionLimits,
 ) -> anyhow::Result<AgentServerHandle> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| bind_error(err, port))?;
     let local_addr = listener.local_addr()?;
+    let launchers = bind_launchers(root)?;
     broker.open();
+
+    let launchers = launchers.map(|listener| {
+        let handler = AgentMcpHandler {
+            broker: broker.clone(),
+            version: version.clone(),
+        };
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(serve_launchers(listener, handler, limits, shutdown_rx));
+        ServerTask { shutdown, task }
+    });
 
     let config = StreamableHttpServerConfig::default();
     let cancel = config.cancellation_token.clone();
@@ -168,9 +202,26 @@ async fn start_limited_server(
     Ok(AgentServerHandle {
         broker,
         local_addr,
-        shutdown,
-        task,
+        http: ServerTask { shutdown, task },
+        launchers,
     })
+}
+
+fn bind_launchers(root: &Path) -> anyhow::Result<Option<LauncherListener>> {
+    let endpoint = LauncherEndpoint::new(root);
+    if !endpoint.is_supported() {
+        // Agents that connect over HTTP still work, and the launcher says why it doesn't.
+        warn!("the path of the data directory is too long for the agent launcher");
+        return Ok(None);
+    }
+    match LauncherListener::bind(&endpoint) {
+        Ok(listener) => Ok(Some(listener)),
+        Err(err) if no_sockets_here(&err) => {
+            warn!("the data directory can't hold a socket for the agent launcher: {err}");
+            Ok(None)
+        }
+        Err(err) => Err(endpoint.bind_error(err)),
+    }
 }
 
 /// Whatever holds the port gets the token of any agent that connects.
@@ -316,13 +367,7 @@ async fn authenticate(State(db): State<AgentStore>, mut request: Request, next: 
         }
     };
 
-    let now = unix_timestamp_ms();
-    if last_used_is_stale(agent.last_used_at_ms, now)
-        && let Err(err) = db.touch_agent_last_used(&agent.id, now).await
-    {
-        warn!("failed to record agent {} last use: {err:#}", agent.id);
-    }
-
+    record_agent_use(&db, &agent).await;
     request
         .extensions_mut()
         .insert(AuthenticatedAgent { agent, token_hash });
@@ -336,6 +381,15 @@ fn bearer_token(headers: &HeaderMap) -> Option<AgentToken> {
         return None;
     }
     AgentToken::parse(token.trim())
+}
+
+pub(crate) async fn record_agent_use(store: &AgentStore, agent: &Agent) {
+    let now = unix_timestamp_ms();
+    if last_used_is_stale(agent.last_used_at_ms, now)
+        && let Err(err) = store.touch_agent_last_used(&agent.id, now).await
+    {
+        warn!("failed to record agent {} last use: {err:#}", agent.id);
+    }
 }
 
 /// Last use is shown to the minute, so most requests skip the write.
@@ -360,9 +414,9 @@ fn unauthorized() -> Response {
 }
 
 #[derive(Clone)]
-struct AgentMcpHandler {
-    broker: AgentBroker,
-    version: String,
+pub(crate) struct AgentMcpHandler {
+    pub(crate) broker: AgentBroker,
+    pub(crate) version: String,
 }
 
 impl AgentMcpHandler {
@@ -402,6 +456,42 @@ impl AgentMcpHandler {
         };
         Ok(outcome_json(outcome))
     }
+
+    pub(crate) async fn call(
+        &self,
+        agent: &AgentRef,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(tool) = find_agent_tool(&request.name) else {
+            return Err(ErrorData::invalid_params(
+                format!("unknown tool: {}", request.name),
+                None,
+            ));
+        };
+
+        let arguments = Value::Object(request.arguments.unwrap_or_default());
+
+        Ok(match self.run(tool, agent, arguments).await {
+            Ok(value) => tool_success(value),
+            Err(mut err) => {
+                if err.code == "permission_denied" && self.may_ask(tool, agent).await {
+                    err.add("Call request_permissions to ask the user for it.");
+                }
+                tool_error(&err)
+            }
+        })
+    }
+}
+
+pub(crate) fn server_config(version: String) -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new("sage", version))
+        .with_instructions(INSTRUCTIONS)
+}
+
+/// Every tool, whatever an agent has been granted.
+pub(crate) fn list_agent_tools() -> ListToolsResult {
+    ListToolsResult::with_all_items(agent_tools().iter().map(to_mcp_tool).collect())
 }
 
 fn outcome_json(outcome: CallOutcome) -> Value {
@@ -460,7 +550,7 @@ fn to_mcp_tool(tool: &AgentTool) -> Tool {
     Tool::new(tool.name, tool.description, schema).with_annotations(tool.annotations())
 }
 
-fn tool_error(error: &ToolError) -> CallToolResult {
+pub(crate) fn tool_error(error: &ToolError) -> CallToolResult {
     let text = format!("{}: {}", error.code, error.message);
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
@@ -477,9 +567,7 @@ fn tool_success(value: Value) -> CallToolResult {
 
 impl ServerHandler for AgentMcpHandler {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("sage", self.version.clone()))
-            .with_instructions(INSTRUCTIONS)
+        server_config(self.version.clone())
     }
 
     fn list_tools(
@@ -487,9 +575,7 @@ impl ServerHandler for AgentMcpHandler {
         _request: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
-        std::future::ready(authenticated_agent(&ctx).map(|_| {
-            ListToolsResult::with_all_items(agent_tools().iter().map(to_mcp_tool).collect())
-        }))
+        std::future::ready(authenticated_agent(&ctx).map(|_| list_agent_tools()))
     }
 
     async fn call_tool(
@@ -502,27 +588,7 @@ impl ServerHandler for AgentMcpHandler {
             id: authenticated.agent.id.clone(),
             token_hash: authenticated.token_hash.clone(),
         };
-
-        let Some(tool) = find_agent_tool(&request.name) else {
-            return Err(ErrorData::invalid_params(
-                format!("unknown tool: {}", request.name),
-                None,
-            ));
-        };
-
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-
-        let result = match self.run(tool, &agent, arguments).await {
-            Ok(value) => tool_success(value),
-            Err(mut err) => {
-                if err.code == "permission_denied" && self.may_ask(tool, &agent).await {
-                    err.add("Call request_permissions to ask the user for it.");
-                }
-                tool_error(&err)
-            }
-        };
-
-        Ok(result.into())
+        Ok(self.call(&agent, request).await?.into())
     }
 }
 
@@ -556,7 +622,7 @@ mod tests {
     const VERSION: &str = "9.9.9-test";
 
     struct Fixture {
-        _dir: TempDir,
+        dir: TempDir,
         db: AgentStore,
         router: Router,
         broker: AgentBroker,
@@ -606,7 +672,7 @@ mod tests {
         let broker = AgentBroker::new(gate, db.clone(), Arc::new(NoHost));
         let router = agent_router(broker.clone(), VERSION.to_string());
         Fixture {
-            _dir: dir,
+            dir,
             db,
             router,
             broker,
@@ -1352,15 +1418,20 @@ mod tests {
     #[tokio::test]
     async fn start_binds_loopback_and_stops() {
         let f = fixture(&[]).await;
-        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0)
+        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0, f.dir.path())
             .await
             .unwrap();
         assert_ne!(handle.port(), 0);
         assert!(handle.local_addr().ip().is_loopback());
         assert_eq!(handle.local_addr().port(), handle.port());
 
-        let occupied =
-            start_agent_server(f.broker.clone(), VERSION.to_string(), handle.port()).await;
+        let occupied = start_agent_server(
+            f.broker.clone(),
+            VERSION.to_string(),
+            handle.port(),
+            f.dir.path(),
+        )
+        .await;
         assert!(occupied.is_err());
 
         tokio::time::timeout(Duration::from_secs(5), handle.stop())
@@ -1374,10 +1445,41 @@ mod tests {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let result = start_agent_server(f.broker.clone(), VERSION.to_string(), port).await;
+        let result =
+            start_agent_server(f.broker.clone(), VERSION.to_string(), port, f.dir.path()).await;
         let error = result.unwrap_err().to_string();
         assert!(error.contains(&format!("port {port}")), "{error}");
         assert!(error.contains("rotate"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_blocked_socket_fails_the_start_and_frees_the_port() {
+        let f = fixture(&[]).await;
+        let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let path = f.dir.path().join("agents.sock");
+        std::fs::write(&path, "").unwrap();
+        let start =
+            || start_agent_server(f.broker.clone(), VERSION.to_string(), port, f.dir.path());
+        let error = start().await.unwrap_err().to_string();
+        assert!(error.contains("agents.sock"), "{error}");
+
+        std::fs::remove_file(&path).unwrap();
+        start().await.unwrap().stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_long_data_path_still_serves_http() {
+        let f = fixture(&[]).await;
+        let root = f.dir.path().join("long".repeat(40));
+        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0, &root)
+            .await
+            .unwrap();
+        tokio::net::TcpStream::connect(handle.local_addr())
+            .await
+            .unwrap();
+        handle.stop().await;
     }
 
     #[tokio::test]
@@ -1387,9 +1489,15 @@ mod tests {
             header_timeout: Duration::from_millis(500),
             connections: 1,
         };
-        let handle = start_limited_server(f.broker.clone(), VERSION.to_string(), 0, limits)
-            .await
-            .unwrap();
+        let handle = start_limited_server(
+            f.broker.clone(),
+            VERSION.to_string(),
+            0,
+            f.dir.path(),
+            limits,
+        )
+        .await
+        .unwrap();
         let connect = || tokio::net::TcpStream::connect(handle.local_addr());
         let started = std::time::Instant::now();
         let mut idle = connect().await.unwrap();
@@ -1420,7 +1528,7 @@ mod tests {
     #[tokio::test]
     async fn start_then_stop_frees_port() {
         let f = fixture(&[]).await;
-        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0)
+        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0, f.dir.path())
             .await
             .unwrap();
         let port = handle.port();
@@ -1435,7 +1543,7 @@ mod tests {
     #[tokio::test]
     async fn stop_with_open_sse_stream_is_bounded() {
         let f = fixture(&[Capability::WalletGetWallet]).await;
-        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0)
+        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0, f.dir.path())
             .await
             .unwrap();
         let port = handle.port();
@@ -1493,7 +1601,7 @@ mod tests {
     #[tokio::test]
     async fn stop_with_stalled_request_is_bounded() {
         let f = fixture(&[Capability::WalletGetWallet]).await;
-        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0)
+        let handle = start_agent_server(f.broker.clone(), VERSION.to_string(), 0, f.dir.path())
             .await
             .unwrap();
         let port = handle.port();

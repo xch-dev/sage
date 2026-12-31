@@ -22,8 +22,13 @@ mod commands;
 #[cfg(target_os = "linux")]
 mod decorated_size;
 mod error;
+#[cfg(not(mobile))]
+mod launcher;
 #[cfg(target_os = "linux")]
 mod linux_webview;
+
+#[cfg(not(mobile))]
+pub use launcher::*;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
@@ -238,6 +243,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             apps::apps_get_auto_update_enabled,
             apps::apps_set_auto_update_enabled,
             agents::agents_get_server_status,
+            agents::agents_get_launcher_command,
             agents::agents_start_server,
             agents::agents_stop_server,
             agents::agents_set_run_on_startup,

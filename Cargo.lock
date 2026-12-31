@@ -7122,6 +7122,7 @@ dependencies = [
  "axum",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "hyper",
  "hyper-util",
  "rand 0.10.5",

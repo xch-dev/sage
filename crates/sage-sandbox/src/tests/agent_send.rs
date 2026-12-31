@@ -111,7 +111,7 @@ async fn an_approved_send_happens_once() -> Result<()> {
     let token = AgentToken::generate();
     store.insert_agent(&agent, &token.hash()).await?;
     let broker = AgentBroker::new(bob_gate, store, Arc::new(NoHost));
-    let server = start_agent_server(broker.clone(), "1".to_string(), 0).await?;
+    let server = start_agent_server(broker.clone(), "1".to_string(), 0, dir.path()).await?;
     let (port, token) = (server.port(), token.expose().to_string());
 
     let send = json!({
