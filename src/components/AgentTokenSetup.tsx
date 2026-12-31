@@ -285,6 +285,8 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
         <Trans>
           Save the extension, then open the file. Claude Desktop asks to install
           it, and then for a token. Paste the one below before you close this.
+          If the file doesn&apos;t open in Claude Desktop, install it from
+          Settings → Extensions there.
         </Trans>
       </p>
       <Button className='w-full' onClick={save} disabled={saving}>
@@ -299,9 +301,9 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
       </Button>
       <p className='text-sm text-muted-foreground'>
         <Trans>
-          It starts Sage in the background to connect, but you still need to
-          open Sage yourself. If you move Sage later, rotate this agent&apos;s
-          token to see this again, and install the extension again.
+          Claude Desktop starts Sage in the background to connect, but you still
+          need to open Sage yourself. If you move Sage later, rotate this
+          agent&apos;s token to see this again, and install the extension again.
         </Trans>
       </p>
     </div>
