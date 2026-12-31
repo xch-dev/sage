@@ -283,7 +283,7 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
       <p className='text-sm'>
         <Trans>
           Save the extension, then open the file. Claude Desktop asks to install
-          it, and then for a token. Paste the one below.
+          it, and then for a token. Paste the one below before you close this.
         </Trans>
       </p>
       <Button className='w-full' onClick={save} disabled={saving}>
