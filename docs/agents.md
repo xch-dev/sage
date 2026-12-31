@@ -51,9 +51,9 @@ Other MCP clients (JSON config):
 }
 ```
 
-Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. Add this to Claude Desktop's config file, `claude_desktop_config.json`. If the file already has `mcpServers`, add only the `sage` entry to it. Then quit Claude Desktop completely and open it again, because closing its window isn't enough. The file is in:
+Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. Add this to Claude Desktop's config file, `claude_desktop_config.json`. If the file doesn't exist, create it. If the file already has `mcpServers`, add only the `sage` entry to it. Then quit Claude Desktop completely and open it again, because closing its window isn't enough. The file is in:
 
-- **macOS:** `~/Library/Application Support/Claude/`
+- **macOS:** `~/Library/Application Support/Claude/`. Finder hides this folder, so paste the path into **Go → Go to Folder**.
 - **Windows:** `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\`, or `%APPDATA%\Claude\` in some versions
 - **Linux:** `~/.config/Claude/`
 

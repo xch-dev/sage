@@ -147,17 +147,29 @@ export function AgentTokenSetup({
           {launcher && (
             <Snippet
               intro={
-                replaced ? (
-                  <Trans>
-                    Open {configPath} in a text editor. Replace the sage entry
-                    with this one, and keep the rest.
-                  </Trans>
-                ) : (
-                  <Trans>
-                    Open {configPath} in a text editor and add this. If it
-                    already has mcpServers, add only the sage entry to it.
-                  </Trans>
-                )
+                <>
+                  {replaced ? (
+                    <Trans>
+                      Open {configPath} in a text editor. Replace the sage entry
+                      with this one, and keep the rest.
+                    </Trans>
+                  ) : (
+                    <Trans>
+                      Open {configPath} in a text editor and add this. If the
+                      file doesn&apos;t exist, create it. If it already has
+                      mcpServers, add only the sage entry to it.
+                    </Trans>
+                  )}
+                  {platform() === 'windows' && (
+                    <>
+                      {' '}
+                      <Trans>
+                        If that folder doesn&apos;t exist, look in
+                        %APPDATA%\Claude instead.
+                      </Trans>
+                    </>
+                  )}
+                </>
               }
               value={claudeDesktopConfig(token, launcher)}
               copyLabel={t`Copy config`}
