@@ -9,8 +9,8 @@ use crate::{
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools,
     PermissionGrantCapabilityApproval, PermissionGrantNetworkTarget, RustBridgeApprovalBody,
     RustBridgeApprovalRequest, RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
-    ensure_user_has_not_fixed_access, get_user_capability_definition, grant_failed,
-    grant_permissions, parse_required_params,
+    ensure_user_has_not_fixed_access, get_user_capability_definition, grant_batch_permissions,
+    grant_failed, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -213,15 +213,9 @@ impl BridgeMethod for AppRequestPermissionGrants {
             network_whitelist: params.network_whitelist.iter().cloned().collect(),
         };
 
-        let update = grant_permissions(
-            tools.app_handle,
-            tools.host_state,
-            &ctx.app.id(),
-            asked,
-            ctx.approved,
-        )
-        .await
-        .map_err(|err| grant_failed("permissions", &err))?;
+        let update = grant_batch_permissions(tools, ctx, asked)
+            .await
+            .map_err(|err| grant_failed("permissions", &err))?;
 
         let change = update.change();
         let already_granted = change.capabilities().is_empty()

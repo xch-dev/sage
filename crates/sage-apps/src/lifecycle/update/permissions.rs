@@ -4,11 +4,11 @@ use anyhow::Context;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    AppMutationManager, AppState, AppUpdateResult, AppsHostState, CreateInstalledRuntimeArgs,
-    GrantCapabilityOutcome, GrantNetworkWhitelistOutcome, GrantedCapabilitiesChangeEvent,
-    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, PermissionGrantNetworkTarget,
-    RustBridgeApprovalBody, SageAppRuntimeVisibility, SageGrantedPermissions,
-    SageRequestedPermissions, SharedSageApp, UserBridgeCapability,
+    AppMutationManager, AppState, AppUpdateResult, AppsHostState, BridgeContext, BridgeTools,
+    CreateInstalledRuntimeArgs, GrantCapabilityOutcome, GrantNetworkWhitelistOutcome,
+    GrantedCapabilitiesChangeEvent, GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange,
+    PermissionGrantNetworkTarget, RustBridgeApprovalBody, SageAppRuntimeVisibility,
+    SageGrantedPermissions, SageRequestedPermissions, SharedSageApp, UserBridgeCapability,
     emit_user_runtime_event_to_app_id, find_runtime_by_app_id_optional, kill_taskbar_runtime,
     reload_app_runtime, resolve_app, start_user_app,
 };
@@ -72,6 +72,13 @@ enum PermissionChange {
 }
 
 impl PermissionChange {
+    fn add(asked: AskedPermissions, approved: Option<&RustBridgeApprovalBody>) -> Self {
+        Self::Add {
+            asked,
+            approved: AskedPermissions::approved(approved),
+        }
+    }
+
     /// Works from what the app has now. The user may have changed it while the request waited.
     fn apply(
         &self,
@@ -118,6 +125,24 @@ impl PermissionChange {
     }
 }
 
+pub(crate) async fn grant_batch_permissions(
+    tools: BridgeTools<'_>,
+    ctx: BridgeContext<'_>,
+    asked: AskedPermissions,
+) -> anyhow::Result<AppUpdateResult> {
+    let change = PermissionChange::add(asked, ctx.approved);
+    match tools {
+        BridgeTools::Desktop(tools) => {
+            let app = resolve_app_for_permission_update(tools.app_handle, &ctx.app.id()).await?;
+            apply_permission_change(tools.app_handle, tools.host_state, &app, change).await
+        }
+        #[cfg(test)]
+        BridgeTools::Headless(state) => {
+            Ok(mutate_granted_permissions(state, ctx.app, change).await??)
+        }
+    }
+}
+
 /// Adds what the app asked for and doesn't have, if the dialog the user approved showed it.
 pub async fn grant_permissions(
     app_handle: &AppHandle,
@@ -127,10 +152,7 @@ pub async fn grant_permissions(
     approved: Option<&RustBridgeApprovalBody>,
 ) -> anyhow::Result<AppUpdateResult> {
     let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-    let change = PermissionChange::Add {
-        asked,
-        approved: AskedPermissions::approved(approved),
-    };
+    let change = PermissionChange::add(asked, approved);
     apply_permission_change(app_handle, apps_state, &app, change).await
 }
 
@@ -362,11 +384,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        AppRequestPermissionGrants, AppsDb, BridgeContext, BridgeMethod, FakeInstallSource,
-        SageApp, SageAppManifestFile, SageAppPackageManifest, SageAppPackageManifestParts,
-        SageGrantedPermissionsInput, SageNetworkWhitelistEntry, SageRequestedCapabilities,
-        SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist, UserSageAppSource,
-        bridge_request, insert_app_for_test, install_app_from_source_for_test,
+        AppsDb, BridgeRegistry, BridgeRegistryKind, FakeInstallSource, PendingAppApproval,
+        RustBridgeResponse, SageApp, SageAppManifestFile, SageAppPackageManifest,
+        SageAppPackageManifestParts, SageGrantedPermissionsInput, SageNetworkWhitelistEntry,
+        SageRequestedCapabilities, SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist,
+        UserSageAppSource, bridge_request, dispatch_approved_method, insert_app_for_test,
+        install_app_from_source_for_test, take_pending_approval, unix_timestamp_ms,
+        write_pending_approval,
     };
 
     fn network_whitelist_entry(scheme: &str, host: &str) -> SageNetworkWhitelistEntry {
@@ -668,7 +692,7 @@ mod tests {
     struct Asking {
         state: AppsHostState,
         app: SharedSageApp,
-        dialog: RustBridgeApprovalBody,
+        approval_id: String,
         _dir: TempDir,
     }
 
@@ -677,7 +701,10 @@ mod tests {
             let dir = tempdir().unwrap();
             let requested = SageRequestedPermissions::new(
                 SageRequestedNetworkPermissions::new([], [site()], []).unwrap(),
-                SageRequestedCapabilities::new([], [UserBridgeCapability::WalletSendXch]),
+                SageRequestedCapabilities::new(
+                    [UserBridgeCapability::AppRequestPermissionGrants],
+                    [UserBridgeCapability::WalletSendXch],
+                ),
             )
             .unwrap();
             let app = sample_app_with_requested_permissions(dir.path(), "app-1", requested).await;
@@ -693,29 +720,62 @@ mod tests {
                 "capabilities": ["wallet.send_xch"],
                 "networkWhitelist": [{ "entry": site() }],
             });
-            let method = AppRequestPermissionGrants;
+            let registry = BridgeRegistry::new(BridgeRegistryKind::User);
+            let method = registry.get("app.requestPermissionGrants").unwrap();
             let ctx = BridgeContext {
                 app: &app,
                 approved: None,
             };
-            let request = method.approval_request(ctx, &bridge_request(method.name(), &params));
-            let dialog = request.unwrap().expect("the website needs a dialog").body;
+            let request = bridge_request(method.name(), &params);
+            let approval = method
+                .approval_request(ctx, &request)
+                .unwrap()
+                .expect("the website needs a dialog");
+            let approval_id = write_pending_approval(
+                &state.bridge,
+                state.bridge.network_generation(),
+                None,
+                PendingAppApproval {
+                    app_id: app.id(),
+                    registry_kind: BridgeRegistryKind::User,
+                    approval,
+                    request,
+                    call: None,
+                    waiting_request: None,
+                },
+            )
+            .await
+            .unwrap();
             Self {
                 state,
                 app,
-                dialog,
+                approval_id,
                 _dir: dir,
             }
         }
 
-        async fn approve(&self) -> Result<AppUpdateResult, AccessRefused> {
-            let change = PermissionChange::Add {
-                asked: send_and_site(),
-                approved: AskedPermissions::approved(Some(&self.dialog)),
-            };
-            mutate_granted_permissions(&self.state, &self.app, change)
+        async fn approve(&self) -> RustBridgeResponse {
+            let pending = take_pending_approval(&self.state.bridge, &self.approval_id)
                 .await
-                .unwrap()
+                .unwrap();
+            let registry = BridgeRegistry::new(pending.data.registry_kind);
+            let method = registry.get(&pending.data.request.method).unwrap();
+            dispatch_approved_method(
+                &self.app,
+                BridgeTools::Headless(&self.state),
+                method,
+                pending,
+                None,
+                unix_timestamp_ms() as u64,
+            )
+            .await
+        }
+
+        async fn assert_denied(&self) {
+            let RustBridgeResponse::Error(response) = self.approve().await else {
+                panic!("stale approval succeeded")
+            };
+            assert_eq!(response.error.code, "permission_denied");
         }
 
         /// What a restart would load, which has to match what the running app has.
@@ -743,7 +803,11 @@ mod tests {
     #[tokio::test]
     async fn an_approved_request_is_saved() {
         let asking = Asking::new().await;
-        asking.approve().await.unwrap();
+        let RustBridgeResponse::Success(response) = asking.approve().await else {
+            panic!("approval failed")
+        };
+        let result: serde_json::Value = serde_json::from_str(&response.result_json).unwrap();
+        assert_eq!(result["granted"], true);
         let saved = asking.saved().await;
         assert!(saved.has_capability(UserBridgeCapability::WalletSendXch));
         assert_eq!(entries(saved.network().whitelist_iter().cloned()), [site()]);
@@ -753,9 +817,32 @@ mod tests {
     async fn a_grant_removed_while_the_dialog_waits_stays_removed() {
         let asking = Asking::new().await;
         set(&asking.state, &asking.app, &[]).await;
-        assert!(asking.approve().await.is_err());
+        asking.assert_denied().await;
         // The website the dialog did show isn't added either.
         assert_eq!(asking.saved().await, SageGrantedPermissions::default());
+    }
+
+    #[tokio::test]
+    async fn a_level_selected_while_the_dialog_waits_blocks_the_website() {
+        let asking = Asking::new().await;
+        let level = SageGrantedPermissionsInput::at_level(
+            AccessLevel::Transact,
+            [UserBridgeCapability::WalletSendXch],
+        );
+        let granted = asking
+            .app
+            .with(|app| level.resolve(app.common().requested_permissions()))
+            .unwrap();
+        mutate_granted_permissions(
+            &asking.state,
+            &asking.app,
+            PermissionChange::Set(granted.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        asking.assert_denied().await;
+        assert_eq!(asking.saved().await, granted);
     }
 
     #[tokio::test]

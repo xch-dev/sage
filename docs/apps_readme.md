@@ -110,7 +110,7 @@ The user can give an app an access level, **Read only** or **Transact**, instead
 - **Read only** includes the wallet capabilities that only read, except `wallet.get_secret_key`. **Transact** adds `wallet.send_xch`, `wallet.sign_message`, `wallet.sign_coin_spends`, `wallet.create_offer`, `wallet.send_transaction` and `wallet.resolve_handle`. No level includes `wallet.get_secret_key` or `wallet.send_xch_auto_submit`.
 - Other capabilities, such as `wallet.listen_selected_wallet_changed`, and websites are still the user's individual choices.
 - While a level is set, requests for more capabilities or websites fail with `permission_denied`. Asking for something already granted still succeeds. Check what you have with `app.getCapabilities`, and don't ask again.
-- An update that requires a wallet capability the app doesn't have waits until the user has reviewed it, even if the level includes that capability. If the level leaves it out, the user has to choose the app's access again.
+- An update that requires a user-grantable wallet capability the app doesn't have waits until the user has reviewed it, even if the level includes that capability. If the level leaves it out, the user has to choose the app's access again. Price lookup (`wallet.get_xch_usd_price`) is included automatically when required.
 - An optional capability that's new in an update isn't added while the level stays the same, even if the level includes it. The user can allow it in the app's access settings. If the update makes the user choose the app's access again, a level they pick then includes it, and the review lists it.
 
 ## Capabilities & API

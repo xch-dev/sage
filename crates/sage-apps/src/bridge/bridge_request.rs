@@ -8,7 +8,7 @@ use tokio::time::timeout;
 use crate::{
     AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
-    BridgeTools, PendingAppApproval, QueueError, ResolveBridgeApprovalArgs,
+    BridgeTools, DesktopTools, PendingAppApproval, QueueError, ResolveBridgeApprovalArgs,
     RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
     SharedSageApp, StartedAppCall, SystemBridgeCapability, UserBridgeCapability, WalletCall,
     assert_bridge_origin, bridge_subscription, comms_debug, emit_bridge_response_to_app,
@@ -243,11 +243,11 @@ async fn process_shared(
             }
         }
 
-        let tools = BridgeTools {
+        let tools = BridgeTools::Desktop(DesktopTools {
             app_handle,
             app_state,
             host_state: &app_handle.state::<AppsHostState>(),
-        };
+        });
         Ok(StartedAppCall::Done(
             method.handle(ctx(), tools, request).await,
         ))
@@ -312,7 +312,24 @@ async fn execute_approved_bridge_request(
         return bridge_handle_result_to_response(&request.id, method.name(), result);
     }
 
-    if let Err(response) = verify_access(&origin.app, method, &request) {
+    let tools = BridgeTools::Desktop(DesktopTools {
+        app_handle,
+        app_state,
+        host_state: &app_handle.state::<AppsHostState>(),
+    });
+    dispatch_approved_method(&origin.app, tools, method, pending, response, now_ms).await
+}
+
+pub(crate) async fn dispatch_approved_method(
+    app: &SharedSageApp,
+    tools: BridgeTools<'_>,
+    method: &dyn BridgeMethod,
+    pending: Pending<PendingAppApproval>,
+    response: Option<&crate::RustBridgeApprovalResponse>,
+    now_ms: u64,
+) -> RustBridgeResponse {
+    let request = &pending.data.request;
+    if let Err(response) = verify_access(app, method, request) {
         return response;
     }
 
@@ -324,23 +341,18 @@ async fn execute_approved_bridge_request(
         );
     }
 
-    let approved = pending.data.approval.body.clone();
-    if pending.approve(None, now_ms).is_err() {
-        return approval_expired(&request);
-    }
-
-    let tools = BridgeTools {
-        app_handle,
-        app_state,
-        host_state: &app_handle.state::<AppsHostState>(),
+    let data = match pending.approve(None, now_ms) {
+        Ok((_, data)) => data,
+        Err((_, data)) => return approval_expired(&data.request),
     };
+
     let context = BridgeContext {
-        app: &origin.app,
-        approved: Some(&approved),
+        app,
+        approved: Some(&data.approval.body),
     };
-    let result = method.handle(context, tools, &request).await;
+    let result = method.handle(context, tools, &data.request).await;
 
-    bridge_handle_result_to_response(&request.id, method.name(), result)
+    bridge_handle_result_to_response(&data.request.id, method.name(), result)
 }
 
 fn approval_expired(request: &RustBridgeRequest) -> RustBridgeResponse {
