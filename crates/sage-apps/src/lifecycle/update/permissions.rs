@@ -133,8 +133,7 @@ pub(crate) async fn grant_batch_permissions(
     let change = PermissionChange::add(asked, ctx.approved);
     match tools {
         BridgeTools::Desktop(tools) => {
-            let app = resolve_app_for_permission_update(tools.app_handle, &ctx.app.id()).await?;
-            apply_permission_change(tools.app_handle, tools.host_state, &app, change).await
+            apply_grant(tools.app_handle, tools.host_state, &ctx.app.id(), change).await
         }
         #[cfg(test)]
         BridgeTools::Headless(state) => {
@@ -151,9 +150,13 @@ pub async fn grant_permissions(
     asked: AskedPermissions,
     approved: Option<&RustBridgeApprovalBody>,
 ) -> anyhow::Result<AppUpdateResult> {
-    let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-    let change = PermissionChange::add(asked, approved);
-    apply_permission_change(app_handle, apps_state, &app, change).await
+    apply_grant(
+        app_handle,
+        apps_state,
+        app_id,
+        PermissionChange::add(asked, approved),
+    )
+    .await
 }
 
 pub async fn update_app_permissions_for_app(
@@ -203,15 +206,18 @@ pub async fn grant_network_whitelist_entry(
     ))
 }
 
-async fn resolve_app_for_permission_update(
+async fn apply_grant(
     app_handle: &AppHandle,
+    apps_state: &State<'_, AppsHostState>,
     app_id: &str,
-) -> anyhow::Result<SharedSageApp> {
-    let resolved_app = resolve_app(app_handle, app_id)
+    change: PermissionChange,
+) -> anyhow::Result<AppUpdateResult> {
+    // Release the stopped app’s operation lock before mutating it.
+    let app = resolve_app(app_handle, app_id)
         .await
-        .map_err(|_| anyhow::anyhow!("app not found"))?;
-
-    Ok(resolved_app.clone_app_for_operation())
+        .map_err(|_| anyhow::anyhow!("app not found"))?
+        .clone_app_for_operation();
+    apply_permission_change(app_handle, apps_state, &app, change).await
 }
 
 async fn apply_permission_change(
