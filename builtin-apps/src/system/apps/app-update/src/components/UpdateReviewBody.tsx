@@ -1,12 +1,20 @@
 import { useMemo, useState } from 'react';
 import {
+  AccessLevelEditor,
+  AccessLevelSummary,
   appIconFromCommonView,
+  capabilitiesAtLevel,
   AppModalShell,
+  reachesWebsites,
+  unavailableLevels,
+  WebsiteWarning,
+  withAccessLevel,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
 import {
   formatSageError,
   getSageSystemClient,
+  type AccessLevel,
   type SageGrantedPermissionsInput,
 } from 'sage-system-app-sdk';
 import { NoUpdateBody } from './NoUpdateBody';
@@ -45,12 +53,27 @@ export function UpdateReviewBody({ state, onReload }: any) {
         }
       : null;
 
+  // An update that needs more than the app's level waits until the user picks its access again.
+  const currentLevel: AccessLevel | null = pendingUpdate?.kept.level ?? null;
+  const unavailable = useMemo(
+    () =>
+      unavailableLevels(
+        pendingUpdate?.manifest.permissions.capabilities.required ?? [],
+        state.definitions,
+      ),
+    [pendingUpdate?.manifest, state.definitions],
+  );
+  const needsNewLevel = currentLevel !== null && !!unavailable[currentLevel];
+  const [pickedLevel, setPickedLevel] = useState<AccessLevel | null>();
+  const level = needsNewLevel ? pickedLevel : currentLevel;
+
   const additionalGrantedPermissions =
     useMemo<SageGrantedPermissionsInput>(() => {
       const decision = pendingUpdate?.decision;
 
       if (decision?.kind !== 'review') {
         return {
+          level: level ?? null,
           capabilities: [],
           network: {
             whitelist: [],
@@ -59,14 +82,41 @@ export function UpdateReviewBody({ state, onReload }: any) {
         };
       }
 
-      return {
+      const required = {
+        level: level ?? null,
         capabilities: decision.requiredUserGrantableCapabilities ?? [],
         network: {
           whitelist: decision.requiredNetworkWhitelist ?? [],
           whitelistByNetwork: decision.requiredNetworkWhitelistByNetwork ?? {},
         },
       };
-    }, [pendingUpdate?.decision]);
+      // A new level gives the app all that it asks for there, as the summary below lists.
+      return needsNewLevel && level
+        ? withAccessLevel(
+            required,
+            level,
+            pendingUpdate?.manifest.permissions.capabilities ?? {},
+            state.definitions,
+          )
+        : required;
+    }, [pendingUpdate, level, needsNewLevel, state.definitions]);
+
+  // What the app will have, which is also known for a damaged app.
+  const kept: SageGrantedPermissionsInput | undefined = pendingUpdate?.kept;
+  const contactsWebsites =
+    reachesWebsites(kept?.network) ||
+    reachesWebsites(additionalGrantedPermissions.network);
+
+  const readsSomething =
+    currentLevel !== null &&
+    capabilitiesAtLevel(
+      [
+        ...(kept?.capabilities ?? []),
+        ...additionalGrantedPermissions.capabilities,
+      ],
+      state.definitions,
+      currentLevel,
+    ).length > 0;
 
   async function close() {
     const client = await getSageSystemClient();
@@ -203,8 +253,13 @@ export function UpdateReviewBody({ state, onReload }: any) {
           </button>
 
           <button
-            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground'
-            disabled={submitting || needsReload || !permissionsViewed}
+            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-60'
+            disabled={
+              submitting ||
+              needsReload ||
+              !permissionsViewed ||
+              level === undefined
+            }
             onClick={submit}
           >
             {submitting ? 'Updating…' : 'Confirm update'}
@@ -225,6 +280,48 @@ export function UpdateReviewBody({ state, onReload }: any) {
           pendingUpdate={pendingUpdate}
           capabilityDefinitions={state.definitions}
         />
+
+        {currentLevel !== null &&
+        !needsNewLevel &&
+        contactsWebsites &&
+        readsSomething ? (
+          <WebsiteWarning />
+        ) : null}
+
+        {needsNewLevel ? (
+          <div className='space-y-3 border-t border-border pt-4'>
+            <p className='text-sm'>
+              This update needs more than the access level you chose for this
+              app. Choose its access again to update.
+            </p>
+            <AccessLevelEditor
+              level={pickedLevel}
+              unavailable={unavailable}
+              disabled={submitting}
+              onLevelChange={setPickedLevel}
+            />
+            {pickedLevel === null ? (
+              <p className='text-sm'>
+                The app gets the new permissions above, and keeps the ones it
+                has now that it still asks for. It can ask you for more again.
+              </p>
+            ) : null}
+            {pickedLevel ? (
+              <AccessLevelSummary
+                level={pickedLevel}
+                asked={[
+                  ...(pendingUpdate.manifest.permissions.capabilities
+                    .required ?? []),
+                  ...(pendingUpdate.manifest.permissions.capabilities
+                    .optional ?? []),
+                ]}
+                held={additionalGrantedPermissions.capabilities}
+                capabilityDefinitions={state.definitions}
+                contactsWebsites={contactsWebsites}
+              />
+            ) : null}
+          </div>
+        ) : null}
 
         {error && (
           <div className='space-y-3 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive'>

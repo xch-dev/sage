@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { AgentCapabilityView, Capability } from '@/bindings';
+import type { AccessLevel, AgentCapabilityView, Capability } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -21,7 +21,7 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: false,
     revealsSecrets: false,
     group: 'read',
-    grantedByDefault: true,
+    levels: ['readOnly', 'transact'],
   },
   {
     key: 'wallet.get_transactions',
@@ -30,7 +30,7 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: false,
     revealsSecrets: false,
     group: 'read',
-    grantedByDefault: true,
+    levels: ['readOnly', 'transact'],
   },
   {
     key: 'wallet.resolve_handle',
@@ -39,15 +39,21 @@ const definitions: AgentCapabilityView[] = [
     externallyObservable: true,
     revealsSecrets: false,
     group: 'lookUpOnline',
-    grantedByDefault: false,
+    levels: ['transact'],
   },
 ];
 
-function renderPanel(onCapabilitiesChange = vi.fn()) {
+function renderPanel(
+  onCapabilitiesChange = vi.fn(),
+  level: AccessLevel | null = null,
+  onLevelChange = vi.fn(),
+) {
   render(
     <I18nProvider i18n={i18n}>
       <AgentPermissionsPanel
         definitions={definitions}
+        level={level}
+        onLevelChange={onLevelChange}
         capabilities={['wallet.get_coins'] as Capability[]}
         onCapabilitiesChange={onCapabilitiesChange}
         walletScope={{ kind: 'selectedWallets', fingerprints: [7] }}
@@ -88,6 +94,24 @@ describe('AgentPermissionsPanel', () => {
       'wallet.get_coins',
       'wallet.resolve_handle',
     ]);
+  });
+
+  it('replaces the individual permissions with the level that is set', () => {
+    const onLevelChange = vi.fn();
+    renderPanel(vi.fn(), 'readOnly', onLevelChange);
+
+    expect(screen.queryByText('Read coins')).toBeNull();
+    const option = (name: string) =>
+      screen.getByRole<HTMLInputElement>('radio', { name });
+    expect(option('Read only').checked).toBe(true);
+    expect(screen.queryByText(/This agent can't ask for more/)).not.toBeNull();
+
+    fireEvent.click(option('Transact'));
+    expect(onLevelChange).toHaveBeenLastCalledWith('transact');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Choose individually' }),
+    );
+    expect(onLevelChange).toHaveBeenLastCalledWith(null);
   });
 
   it('shows the wallet editor on the Wallets tab', () => {

@@ -104,8 +104,9 @@ impl SageAppCommon {
                 .extend(whitelist.required().cloned());
         }
 
-        let granted_permissions = SageGrantedPermissions::new(
+        let granted_permissions = SageGrantedPermissions::with_level(
             requested,
+            granted_permissions.level(),
             granted_permissions.capabilities().copied(),
             required_network.chain(granted_network),
             whitelist_by_network,

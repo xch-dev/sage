@@ -4,9 +4,10 @@ use specta::Type;
 
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, GrantNetworkWhitelistOutcome,
-    RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest,
-    SageNetworkWhitelistEntry, UserBridgeCapability, grant_network_whitelist_entry,
+    BridgeMethodCapability, BridgeTools, GrantNetworkWhitelistOutcome,
+    PermissionGrantNetworkTarget, RustBridgeApprovalBody, RustBridgeApprovalRequest,
+    RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
+    ensure_user_has_not_fixed_access, grant_failed, grant_network_whitelist_entry,
     parse_required_params,
 };
 
@@ -59,26 +60,21 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
     ) -> BridgeApprovalRequestResult {
         let params: RequestNetworkWhitelistGrantParams = parse_required_params(self, request)?;
 
-        let already_granted = ctx.app.with(|app| {
-            let network = app.granted_permissions().network();
+        let target = PermissionGrantNetworkTarget {
+            entry: params.entry,
+            network_id: params.network_id,
+        };
 
-            match params.network_id.as_deref() {
-                Some(network_id) => network
-                    .whitelist_by_network()
-                    .get(network_id)
-                    .is_some_and(|entries| entries.contains(&params.entry)),
-                None => network.whitelist_iter().any(|entry| entry == &params.entry),
-            }
-        });
-
-        if already_granted {
+        if (ctx.app).with(|app| app.granted_permissions().has_network_target(&target)) {
             return Ok(None);
         }
 
+        ensure_user_has_not_fixed_access(&ctx)?;
+
         Ok(Some(RustBridgeApprovalRequest {
             body: RustBridgeApprovalBody::NetworkWhitelistGrant {
-                entry: params.entry,
-                network_id: params.network_id,
+                entry: target.entry,
+                network_id: target.network_id,
             },
         }))
     }
@@ -95,8 +91,11 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
             tools.app_handle,
             tools.host_state,
             &ctx.app.id(),
-            params.network_id.as_deref(),
-            &params.entry,
+            PermissionGrantNetworkTarget {
+                entry: params.entry,
+                network_id: params.network_id.clone(),
+            },
+            ctx.approved,
         )
         .await;
 
@@ -122,11 +121,7 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
                 }
             }
 
-            Err(err) => {
-                return Err(BridgeMethodHandleError::internal_error(format!(
-                    "failed to grant requested network whitelist entry: {err}"
-                )));
-            }
+            Err(err) => return Err(grant_failed("network whitelist entry", &err)),
         };
 
         Ok(Box::new(result))

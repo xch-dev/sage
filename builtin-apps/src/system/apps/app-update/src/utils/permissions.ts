@@ -108,6 +108,7 @@ export function nextPermissionsForUpdate(args: {
   }
 
   return {
+    level: args.app.common.grantedPermissions.level,
     capabilities: sortCapabilities([
       ...retainedCapabilities,
       ...requiredGrantable,

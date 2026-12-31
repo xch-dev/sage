@@ -1,4 +1,5 @@
 import type {
+  AccessLevel,
   Agent,
   AgentApprovalBody,
   AgentCapabilityGroup,
@@ -39,6 +40,7 @@ export function toEditorDefinitions(
       requestableByApp: true,
       userGrantable: true,
     },
+    levels: view.levels,
   }));
 }
 
@@ -78,20 +80,20 @@ export function agentGrantedPermissions(
   capabilities: Capability[],
 ): GrantedPermissions {
   return {
+    level: null,
     capabilities: capabilities as string[] as EditorCapability[],
     network: { whitelist: [], whitelistByNetwork: {} },
   };
 }
 
-export function initialAgentCapabilities(
-  agent: Agent | null,
+/** What a level lets agents do, to start from when choosing individually. */
+export function agentLevelCapabilities(
+  level: AccessLevel,
   definitions: AgentCapabilityView[],
 ): Capability[] {
-  return agent
-    ? agent.capabilities
-    : definitionKeys(
-        definitions.filter((definition) => definition.grantedByDefault),
-      );
+  return definitionKeys(
+    definitions.filter((definition) => definition.levels.includes(level)),
+  );
 }
 
 const GROUP_ORDER: AgentCapabilityGroup[] = [
@@ -145,15 +147,19 @@ export function hasSelectableWallet(
 export function hasUnsavedAgentChanges(
   agent: Agent,
   name: string,
+  level: AccessLevel | null,
   editedCapabilities: Capability[] | null,
   walletScope: WalletScope,
   canRequestPermissions: boolean,
 ): boolean {
   return (
     name.trim() !== agent.name ||
-    editedCapabilities !== null ||
+    level !== agent.level ||
     walletScope !== agent.walletScope ||
-    canRequestPermissions !== agent.canRequestPermissions
+    // With a level, the form's individual choices aren't used.
+    (level === null &&
+      (editedCapabilities !== null ||
+        canRequestPermissions !== agent.canRequestPermissions))
   );
 }
 

@@ -6,8 +6,9 @@ use sage_wallet_methods::WalletMethod;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    AppState, AppsHostState, BridgeCapability, RustBridgeApprovalRequest, RustBridgeRequest,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
+    AccessRefused, AppState, AppsHostState, BridgeCapability, RustBridgeApprovalBody,
+    RustBridgeApprovalRequest, RustBridgeRequest, SharedSageApp, SystemBridgeCapability,
+    UserBridgeCapability,
 };
 
 #[async_trait]
@@ -57,10 +58,31 @@ pub(crate) enum BridgeMethodCapability {
 #[derive(Debug)]
 pub(crate) struct BridgeContext<'a> {
     pub app: &'a SharedSageApp,
+    /// What the user approved, if a dialog asked them.
+    pub approved: Option<&'a RustBridgeApprovalBody>,
 }
 
 #[derive(Debug)]
-pub(crate) struct BridgeTools<'a> {
+pub(crate) enum BridgeTools<'a> {
+    Desktop(DesktopTools<'a>),
+    #[cfg(test)]
+    Headless(&'a AppsHostState),
+}
+
+impl<'a> std::ops::Deref for BridgeTools<'a> {
+    type Target = DesktopTools<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Desktop(tools) => tools,
+            #[cfg(test)]
+            Self::Headless(_) => panic!("this method requires a webview runtime"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DesktopTools<'a> {
     pub app_handle: &'a tauri::AppHandle,
     pub app_state: &'a tauri::State<'a, AppState>,
     pub host_state: &'a tauri::State<'a, AppsHostState>,
@@ -120,4 +142,20 @@ where
             format!("Failed to decode {} params: {err}", method.name()),
         )
     })
+}
+
+pub(crate) fn ensure_user_has_not_fixed_access(
+    ctx: &BridgeContext<'_>,
+) -> Result<(), BridgeMethodHandleError> {
+    ctx.app
+        .with(|app| app.granted_permissions().ensure_app_may_add())
+        .map_err(|err| BridgeMethodHandleError::new("permission_denied", err.to_string()))
+}
+
+/// Says why a permission the user approved couldn't be added.
+pub(crate) fn grant_failed(what: &str, err: &anyhow::Error) -> BridgeMethodHandleError {
+    if err.is::<AccessRefused>() {
+        return BridgeMethodHandleError::new("permission_denied", err.to_string());
+    }
+    BridgeMethodHandleError::internal_error(format!("failed to grant requested {what}: {err}"))
 }

@@ -5,13 +5,14 @@ use std::{fs, io};
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    AppMutationManager, AppsHostState, CreateInstalledRuntimeArgs, ResolvedApp, Result, SageApp,
-    SageAppCompatibility, SageAppCompatibilityStatus, SageAppView, SageGrantedPermissionsInput,
-    SharedSageApp, UserSageAppPendingUpdate, UserSageAppPendingUpdateDecisionView,
-    check_app_update_inner, download_url_snapshot, emit_listed_apps_changed,
-    emit_pending_update_changed, fetch_recoverable_app_update, find_active_taskbar_runtime,
-    find_runtime_by_app_id_optional, fresh_snapshot_dir, get_sage_window, resolve_app,
-    resolve_stopped_app, start_app_update_runtime, start_user_app, write_snapshot_manifest,
+    AppMutationManager, AppsDb, AppsHostState, CreateInstalledRuntimeArgs, ResolvedApp, Result,
+    SageApp, SageAppCompatibility, SageAppCompatibilityStatus, SageAppView,
+    SageGrantedPermissionsInput, SharedSageApp, UserSageApp, UserSageAppPendingUpdate,
+    UserSageAppPendingUpdateDecisionView, check_app_update_inner, download_url_snapshot,
+    emit_listed_apps_changed, emit_pending_update_changed, fetch_recoverable_app_update,
+    find_active_taskbar_runtime, find_runtime_by_app_id_optional, fresh_snapshot_dir,
+    get_sage_window, resolve_app, resolve_stopped_app, start_app_update_runtime, start_user_app,
+    write_snapshot_manifest,
 };
 
 pub(crate) enum RecoverableAppUpdateOutcome {
@@ -125,13 +126,36 @@ pub(crate) async fn apply_recoverable_app_update_inner(
         .repair(granted_permissions, snapshot)
         .map_err(|err| io::Error::other(format!("failed to rebuild app after update: {err}")))?;
 
-    let mut tx = apps_state.db.begin_immediate().await.map_err(|err| {
+    let reread = save_repaired_app(&apps_state.db, app_id, &repaired).await?;
+
+    snapshot_dir_cleanup.preserve();
+
+    if old_snapshot_dir != new_snapshot_dir {
+        let _ = fs::remove_dir_all(old_snapshot_dir);
+    }
+
+    let shared = SharedSageApp::new(SageApp::User(reread));
+    emit_pending_update_changed(app_handle, apps_state, &shared).await;
+    emit_listed_apps_changed(app_handle, apps_state).await;
+
+    Ok(RecoverableAppUpdateOutcome::Applied(Box::new(
+        shared.into(),
+    )))
+}
+
+/// Saves a recovered app, and returns it as a restart would load it.
+async fn save_repaired_app(
+    db: &AppsDb,
+    app_id: &str,
+    repaired: &UserSageApp,
+) -> Result<UserSageApp> {
+    let mut tx = db.begin_immediate().await.map_err(|err| {
         io::Error::other(format!(
             "failed to begin app recovery transaction for {app_id}: {err}"
         ))
     })?;
 
-    if let Err(err) = tx.persist_user_app(&repaired).await {
+    if let Err(err) = tx.persist_user_app(repaired).await {
         tx.rollback().await;
         return Err(
             io::Error::other(format!("failed to persist repaired app {app_id}: {err}")).into(),
@@ -152,19 +176,7 @@ pub(crate) async fn apply_recoverable_app_update_inner(
         io::Error::other(format!("failed to commit repaired app {app_id}: {err}"))
     })?;
 
-    snapshot_dir_cleanup.preserve();
-
-    if old_snapshot_dir != new_snapshot_dir {
-        let _ = fs::remove_dir_all(old_snapshot_dir);
-    }
-
-    let shared = SharedSageApp::new(SageApp::User(reread));
-    emit_pending_update_changed(app_handle, apps_state, &shared).await;
-    emit_listed_apps_changed(app_handle, apps_state).await;
-
-    Ok(RecoverableAppUpdateOutcome::Applied(Box::new(
-        shared.into(),
-    )))
+    Ok(reread)
 }
 
 pub(crate) async fn apply_app_update_inner(
@@ -352,22 +364,18 @@ async fn execute_app_update(
     let app = resolved.clone_app_for_operation();
     drop(resolved);
 
-    let (granted_permissions_input, expected_granted_permissions) = app
+    let (granted_permissions, expected_granted_permissions) = app
         .try_with(|sage_app| {
-            let current_granted_permissions = sage_app.common().granted_permissions();
-            let base = SageGrantedPermissionsInput::from((
-                current_granted_permissions,
+            let current = sage_app.common().granted_permissions();
+            let granted = resolve_updated_permissions(
+                current,
                 pending.manifest().permissions(),
-            ));
+                additional_granted_permissions_input,
+            )?;
 
-            let input = match additional_granted_permissions_input {
-                Some(additional) => base.with_additional(additional),
-                None => base,
-            };
-
-            Ok::<_, anyhow::Error>((input, current_granted_permissions.clone()))
+            Ok::<_, anyhow::Error>((granted, current.clone()))
         })
-        .map_err(io::Error::other)?;
+        .map_err(|err| io::Error::other(format!("invalid update permissions: {err}")))?;
 
     let app_dir = app.with(SageApp::app_path);
 
@@ -415,12 +423,8 @@ async fn execute_app_update(
 
     let (app, operation_guard) = resolved.into_app_and_guard();
 
-    let granted_permissions = granted_permissions_input
-        .resolve(pending.manifest().permissions())
-        .map_err(|err| io::Error::other(format!("invalid update permissions: {err}")))?;
-
     let pending_manifest_hash = pending.manifest_hash().to_string();
-    let manager = AppMutationManager::new(app_handle, &apps_state);
+    let manager = AppMutationManager::new(&apps_state);
 
     manager
         .mutate_shared_app(&app, move |ctx| {
@@ -488,13 +492,7 @@ fn resolve_updated_permissions(
     requested: &crate::SageRequestedPermissions,
     additional: Option<SageGrantedPermissionsInput>,
 ) -> anyhow::Result<crate::SageGrantedPermissions> {
-    let retained = SageGrantedPermissionsInput::from((active_grants, requested));
-    let granted = match additional {
-        Some(additional) => retained.with_additional(additional),
-        None => retained,
-    };
-
-    granted.resolve(requested)
+    SageGrantedPermissionsInput::resolve_update(active_grants, requested, additional)
 }
 
 fn recovery_update_needs_review(
@@ -624,17 +622,22 @@ impl ReopenAfterUpdate {
 mod tests {
     use std::collections::BTreeMap;
 
+    use sage_auth::AccessLevel;
     use semver::Version;
     use tempfile::tempdir;
 
     use super::{
         SnapshotDirCleanup, ensure_pending_update_matches_review, recovery_update_needs_review,
-        resolve_updated_permissions,
+        resolve_updated_permissions, save_repaired_app,
     };
     use crate::{
-        SageAppCompatibility, SageAppManifestSageVersion, SageGrantedPermissions,
-        SageGrantedPermissionsInput, SageRequestedCapabilities, SageRequestedNetworkPermissions,
-        SageRequestedPermissions, UserBridgeCapability, UserSageAppPendingUpdateDecisionView,
+        AppsDb, FakeInstallSource, SageApp, SageAppCompatibility, SageAppManifestFile,
+        SageAppManifestSageVersion, SageAppPackageManifest, SageAppPackageManifestParts,
+        SageAppSnapshot, SageAppUrl, SageGrantedPermissions, SageGrantedPermissionsInput,
+        SageNetworkWhitelistEntry, SageRequestedCapabilities, SageRequestedNetworkPermissions,
+        SageRequestedPermissions, SharedSageApp, UserBridgeCapability, UserSageAppPendingUpdate,
+        UserSageAppPendingUpdateDecisionView, UserSageAppPendingUpdateView, UserSageAppSource,
+        insert_app_for_test, install_app_from_source_for_test, write_snapshot_manifest,
     };
 
     #[test]
@@ -701,6 +704,147 @@ mod tests {
 
         assert!(resolved.has_capability(UserBridgeCapability::WalletSendXch));
         assert!(!resolved.has_capability(UserBridgeCapability::StoragePersistentWebview));
+    }
+
+    #[test]
+    fn an_update_stays_within_the_access_level() {
+        use UserBridgeCapability::*;
+        let asks = |required: &[UserBridgeCapability], optional: &[UserBridgeCapability]| {
+            let required = required.iter().copied();
+            let capabilities = SageRequestedCapabilities::new(required, optional.iter().copied());
+            SageRequestedPermissions::new(SageRequestedNetworkPermissions::empty(), capabilities)
+                .unwrap()
+        };
+        let installed = asks(&[WalletGetWallet], &[]);
+        let at = |level| SageGrantedPermissionsInput::at_level(level, [WalletGetWallet]);
+        let review = |active: &SageGrantedPermissions, requested: &SageRequestedPermissions| {
+            UserSageAppPendingUpdateDecisionView::from_pending_update(active, requested).is_review()
+        };
+        let has =
+            |granted: &SageGrantedPermissions| granted.capabilities().copied().collect::<Vec<_>>();
+
+        // Nothing new comes unasked, even a read within the level.
+        let active = at(AccessLevel::Transact).resolve(&installed).unwrap();
+        let more = asks(&[WalletGetWallet, WalletGetCoins], &[WalletSignMessage]);
+        assert!(review(&active, &more));
+        assert!(resolve_updated_permissions(&active, &more, None).is_err());
+        let read = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, [WalletGetCoins]);
+        let updated = resolve_updated_permissions(&active, &more, Some(read)).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletGetCoins]);
+        let offers = asks(&[WalletGetWallet], &[WalletGetCoins, WalletSignMessage]);
+        assert!(!review(&active, &offers));
+        let updated = resolve_updated_permissions(&active, &offers, None).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet]);
+        assert_eq!(updated.level(), Some(AccessLevel::Transact));
+
+        let sends = asks(&[WalletGetWallet, WalletSendXch], &[WalletSignMessage]);
+        assert!(review(&active, &sends));
+        assert!(resolve_updated_permissions(&active, &sends, None).is_err());
+        let agreed_at = |level| SageGrantedPermissionsInput::at_level(level, [WalletSendXch]);
+        let agreed = agreed_at(AccessLevel::Transact);
+        let updated = resolve_updated_permissions(&active, &sends, Some(agreed)).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+
+        // A level that doesn't cover the update has to be changed first.
+        let active = at(AccessLevel::ReadOnly).resolve(&installed).unwrap();
+        let agreed = agreed_at(AccessLevel::ReadOnly);
+        assert!(resolve_updated_permissions(&active, &sends, Some(agreed)).is_err());
+        // Only what the review showed is added, even at another level.
+        let higher = Some(agreed_at(AccessLevel::Transact));
+        let updated = resolve_updated_permissions(&active, &sends, higher).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+        assert_eq!(updated.level(), Some(AccessLevel::Transact));
+        let custom = SageGrantedPermissionsInput::new([WalletSendXch], [], BTreeMap::new());
+        let updated = resolve_updated_permissions(&active, &sends, Some(custom)).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+        assert_eq!(updated.level(), None);
+    }
+
+    #[tokio::test]
+    async fn a_recovered_app_has_what_its_review_showed() {
+        let dir = tempdir().unwrap();
+        let site = SageNetworkWhitelistEntry::new("https", "example.com").unwrap();
+        let dropped = SageNetworkWhitelistEntry::new("https", "old.example.com").unwrap();
+        let contacts = UserBridgeCapability::WalletGetContacts;
+        let manifest = |sites: &[&SageNetworkWhitelistEntry], required: &[_]| {
+            let sites = sites.iter().copied().cloned();
+            let permissions = SageRequestedPermissions::new(
+                SageRequestedNetworkPermissions::new([], sites, []).unwrap(),
+                SageRequestedCapabilities::new(required.iter().copied(), []),
+            )
+            .unwrap();
+            let (manifest_version, sage_version) = SageAppPackageManifestParts::v0_defaults();
+            SageAppPackageManifest::try_from(SageAppPackageManifestParts {
+                manifest_version,
+                name: "Test App".to_string(),
+                icon: None,
+                sage_version,
+                version: "1.0.0".to_string(),
+                permissions,
+                files: vec![SageAppManifestFile::new("index.html", "a".repeat(64), 1).unwrap()],
+                entry: Some("index.html".to_string()),
+                author: None,
+                donation: None,
+            })
+            .unwrap()
+        };
+        let input = |capabilities: &[_], sites: &[&SageNetworkWhitelistEntry]| {
+            serde_json::from_value::<SageGrantedPermissionsInput>(serde_json::json!({
+                "level": "readOnly",
+                "capabilities": capabilities,
+                "network": { "whitelist": sites },
+            }))
+            .unwrap()
+        };
+
+        // An app at a level, with two websites, whose files are then damaged.
+        let source = UserSageAppSource::url("https://example.com/app/").unwrap();
+        let installed = install_app_from_source_for_test(
+            dir.path(),
+            input(&[], &[&site, &dropped]),
+            FakeInstallSource {
+                manifest: manifest(&[&site, &dropped], &[]),
+                app_id: "app-1".to_string(),
+                source,
+            },
+        )
+        .await
+        .unwrap();
+        let db = AppsDb::initialize(dir.path()).await.unwrap();
+        let shared = SharedSageApp::new(SageApp::User(installed));
+        insert_app_for_test(&db, &shared).await;
+        let files = shared.with(|app| app.common().active_snapshot().snapshot_dir().to_string());
+        std::fs::remove_dir_all(files).unwrap();
+        assert!(db.get_user_app("app-1").await.is_err());
+        let damaged = db.get_recoverable_user_app("app-1").await.unwrap().unwrap();
+
+        // The review learns that the app keeps one website, and asks for contacts.
+        let pending = UserSageAppPendingUpdate::new(
+            SageAppUrl::parse("https://example.com/app/").unwrap(),
+            "new".to_string(),
+            manifest(&[&site], &[contacts]),
+        );
+        let active = damaged.granted_permissions().clone();
+        let view = UserSageAppPendingUpdateView::from_pending_update(&pending, &active);
+        assert!(view.decision().is_review());
+        let kept = &serde_json::to_value(&view).unwrap()["kept"];
+        assert_eq!(*kept, serde_json::to_value(input(&[], &[&site])).unwrap());
+
+        let requested = pending.manifest().permissions();
+        let agreed = Some(input(&[contacts], &[]));
+        let granted = resolve_updated_permissions(&active, requested, agreed).unwrap();
+        let files = dir.path().join("recovered");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("index.html"), "x").unwrap();
+        let files = files.to_string_lossy();
+        let snapshot = SageAppSnapshot::new("new", files, pending.manifest().clone()).unwrap();
+        write_snapshot_manifest(&snapshot).unwrap();
+        let repaired = damaged.repair(granted, snapshot).unwrap();
+        save_repaired_app(&db, "app-1", &repaired).await.unwrap();
+
+        let saved = db.get_user_app("app-1").await.unwrap().unwrap();
+        let expected = input(&[contacts], &[&site]).resolve(requested).unwrap();
+        assert_eq!(saved.common().granted_permissions(), &expected);
     }
 
     #[test]

@@ -38,6 +38,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** An error shows below the request, which the user may have scrolled past. */
+function bringIntoView(element: HTMLElement | null) {
+  element?.scrollIntoView?.({ block: 'nearest' });
+}
+
 function minutesAgo(atMs: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - atMs) / 60_000);
   if (minutes === 0) return t`less than a minute ago`;
@@ -288,6 +293,7 @@ export function AgentApprovalDialog({
 
           {error !== null && (
             <div
+              ref={bringIntoView}
               role='alert'
               className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive'
             >

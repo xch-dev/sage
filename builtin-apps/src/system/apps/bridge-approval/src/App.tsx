@@ -43,6 +43,11 @@ function queueText(count: number) {
   return `+${count} pending`;
 }
 
+/** An error shows below the request, which can be longer than the window. */
+function bringIntoView(element: HTMLElement | null) {
+  element?.scrollIntoView?.({ block: 'nearest' });
+}
+
 function MetaPill({ children }: { children: React.ReactNode }) {
   return (
     <span className='inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground'>
@@ -272,7 +277,11 @@ export function App() {
         />
 
         {error ? (
-          <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive'>
+          <div
+            ref={bringIntoView}
+            role='alert'
+            className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive'
+          >
             {error}
           </div>
         ) : null}

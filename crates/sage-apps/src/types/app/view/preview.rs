@@ -2,9 +2,9 @@ use serde::Serialize;
 use specta::Type;
 
 use crate::{
-    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageNetworkWhitelistEntry,
-    SageRequestedPermissions, UserBridgeCapability, UserSageAppPendingUpdate,
-    get_user_capability_definition,
+    SageAppPackageManifest, SageAppUrl, SageGrantedPermissions, SageGrantedPermissionsInput,
+    SageNetworkWhitelistEntry, SageRequestedPermissions, UserBridgeCapability,
+    UserSageAppPendingUpdate, get_user_capability_definition,
 };
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -13,6 +13,8 @@ pub struct UserSageAppPendingUpdateView {
     app_url: SageAppUrl,
     manifest_hash: String,
     manifest: SageAppPackageManifest,
+    /// What the app keeps after the update, and the websites that the update requires.
+    kept: SageGrantedPermissionsInput,
     decision: UserSageAppPendingUpdateDecisionView,
 }
 
@@ -42,6 +44,7 @@ impl UserSageAppPendingUpdateView {
             app_url: value.app_url().clone(),
             manifest_hash: value.manifest_hash().to_string(),
             manifest: value.manifest().clone(),
+            kept: (active_grants, value.manifest().permissions()).into(),
             decision: UserSageAppPendingUpdateDecisionView::from_pending_update(
                 active_grants,
                 value.manifest().permissions(),

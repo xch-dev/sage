@@ -7,7 +7,8 @@ use sage_api::{
     LookupAddressHandles, ResolveHandle,
 };
 use sage_auth::{
-    Access, ApprovalRule, CallerSource, Capability, Gate, GateError, Policy, Refusal, policy_for,
+    Access, AccessLevel, ApprovalRule, CallerSource, Capability, Gate, GateError, Policy, Refusal,
+    policy_for,
 };
 use sage_wallet_methods::{
     CallError, EnvironmentGetNetworkResult, MethodParams, WalletCallMethod, WalletCheckAddress,
@@ -277,6 +278,8 @@ fn request_permissions_params() -> Value {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentPermissions {
+    /// What the user fixed its access to, if they did.
+    level: Option<AccessLevel>,
     /// Whether it may use `request_permissions`.
     can_request: bool,
     permissions: Vec<AgentPermission>,
@@ -301,6 +304,7 @@ impl AgentPermissions {
             asks: capability_group(capability) == AgentCapabilityGroup::ActAsking,
         });
         Self {
+            level: agent.level,
             can_request: agent.can_request_permissions,
             permissions: permissions.collect(),
         }
@@ -330,7 +334,8 @@ static TOOLS: &[AgentTool] = &[
     AgentTool {
         name: "get_permissions",
         description: "List the permissions agents can have, whether this agent has them, and \
-             whether the user approves each use.",
+             whether the user approves each use. If the user gave this agent an access level, it \
+             can't ask for more.",
         input_schema: no_params,
         kind: ToolKind::Permissions,
     },
@@ -527,28 +532,6 @@ static TOOLS: &[AgentTool] = &[
     ),
 ];
 
-/// What is ticked for a new agent: reading the wallet, but not the address book or known handles.
-/// Written out, so that a new capability stays unticked until someone decides otherwise.
-const DEFAULT_CAPABILITIES: &[Capability] = &[
-    Capability::WalletGetWallet,
-    Capability::WalletGetSyncStatus,
-    Capability::WalletGetVersion,
-    Capability::WalletGetTokens,
-    Capability::WalletGetCoins,
-    Capability::WalletGetCoinsByIds,
-    Capability::WalletGetSpendableCoinCount,
-    Capability::WalletGetTransactions,
-    Capability::WalletGetTransaction,
-    Capability::WalletGetPendingTransactions,
-    Capability::WalletGetXchUsdPrice,
-    Capability::WalletCheckAddress,
-    Capability::WalletGetAssetBalance,
-    Capability::WalletGetAssetCoins,
-    Capability::WalletFilterUnlockedCoins,
-    Capability::WalletGetPublicKeys,
-    Capability::WalletGetDerivations,
-];
-
 /// How the permissions list groups what agents can be granted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "tauri", derive(serde::Deserialize, specta::Type))]
@@ -593,8 +576,8 @@ pub struct AgentCapabilityView {
     pub externally_observable: bool,
     pub reveals_secrets: bool,
     pub group: AgentCapabilityGroup,
-    /// Whether it's ticked for a new agent.
-    pub granted_by_default: bool,
+    /// The access levels that include it.
+    pub levels: Vec<AccessLevel>,
 }
 
 impl From<Capability> for AgentCapabilityView {
@@ -606,14 +589,9 @@ impl From<Capability> for AgentCapabilityView {
             externally_observable: capability.externally_observable(),
             reveals_secrets: capability.reveals_secrets(),
             group: capability_group(capability),
-            granted_by_default: is_default_capability(capability),
+            levels: AccessLevel::including(capability),
         }
     }
-}
-
-/// Whether a new agent starts with it.
-pub fn is_default_capability(capability: Capability) -> bool {
-    DEFAULT_CAPABILITIES.contains(&capability)
 }
 
 pub fn capability_group(capability: Capability) -> AgentCapabilityGroup {
@@ -644,7 +622,7 @@ mod tests {
     use sage_wallet_methods::{MethodError, wallet_methods};
 
     use super::*;
-    use crate::{login, two_wallets};
+    use crate::{agent_level_capabilities, login, two_wallets};
 
     fn tool(name: &str) -> &'static AgentTool {
         find_agent_tool(name).expect("tool exists")
@@ -749,43 +727,23 @@ mod tests {
     }
 
     #[test]
-    fn new_agents_start_with_reading_only() {
-        let left_out: Vec<_> = grantable_capabilities()
-            .into_iter()
-            .filter(|capability| !is_default_capability(*capability))
-            .map(Capability::key)
-            .collect();
-        assert_eq!(
-            left_out,
-            [
-                "wallet.get_contacts",
-                "wallet.get_handles",
-                "wallet.resolve_handle",
-                "wallet.send_xch",
-                "wallet.sign_coin_spends",
-                "wallet.sign_message",
-                "wallet.create_offer",
-                "wallet.send_transaction",
-            ]
-        );
+    fn capabilities_are_grouped_by_what_they_do() {
         let in_group = |group| {
             let capabilities = grantable_capabilities().into_iter();
             let own = capabilities.filter(|c| capability_group(*c) == group);
-            own.map(Capability::key).collect::<Vec<_>>()
+            own.collect::<Vec<_>>()
         };
         assert_eq!(in_group(AgentCapabilityGroup::ActAsking).len(), 4);
         assert_eq!(
             in_group(AgentCapabilityGroup::ActWithoutAsking),
-            ["wallet.send_transaction"]
+            [Capability::WalletSendTransaction]
         );
-        for capability in DEFAULT_CAPABILITIES {
-            assert!(grantable_capabilities().contains(capability));
-            assert_eq!(capability_group(*capability), AgentCapabilityGroup::Read);
-        }
         assert_eq!(
-            capability_group(Capability::WalletResolveHandle),
-            AgentCapabilityGroup::LookUpOnline
+            in_group(AgentCapabilityGroup::LookUpOnline),
+            [Capability::WalletResolveHandle]
         );
+        let reads: BTreeSet<_> = in_group(AgentCapabilityGroup::Read).into_iter().collect();
+        assert_eq!(reads, agent_level_capabilities(AccessLevel::ReadOnly));
     }
 
     #[test]

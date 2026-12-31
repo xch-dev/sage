@@ -3,14 +3,15 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use reqwest::{Client, Response};
-use sage_auth::{Capability, Policy, WalletScope};
+use sage_auth::{AccessLevel, Capability, Policy, WalletScope};
 use sage_mcp::{
-    Agent, AgentBroker, AgentEdit, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
-    ApprovalHost, Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
+    Agent, AgentAccess, AgentBroker, AgentEdit, AgentServerHandle, AgentServerSettings, AgentStore,
+    AgentToken, ApprovalHost, Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
 };
 use tokio::{task::JoinHandle, time::timeout};
 
 use super::*;
+use crate::bridge::test_utils::sage_app_at_level;
 
 /// These would use the network.
 const ONLINE: [&str; 4] = [
@@ -154,6 +155,7 @@ impl Both {
         let agent = Agent {
             id: "agent".to_string(),
             name: "Agent".to_string(),
+            level: None,
             capabilities: BTreeSet::new(),
             wallet_scope: WalletScope::AllWallets,
             can_request_permissions: false,
@@ -179,13 +181,20 @@ impl Both {
     }
 
     async fn grant_agent(&self, capabilities: BTreeSet<Capability>, wallet_scope: WalletScope) {
+        let access = AgentAccess::Custom {
+            capabilities,
+            can_request_permissions: false,
+        };
+        self.set_agent_access(access, wallet_scope).await;
+    }
+
+    async fn set_agent_access(&self, access: AgentAccess, wallet_scope: WalletScope) {
         let store = self.broker.store();
         let agent = store.get_agent("agent").await.unwrap().unwrap();
         let edit = AgentEdit {
             name: agent.name,
-            capabilities,
+            access,
             wallet_scope,
-            can_request_permissions: false,
         };
         let updated = store.update_agent("agent", &edit, agent.updated_at_ms);
         assert!(matches!(updated.await, Ok(UpdatedAgent::Saved(_))));
@@ -326,6 +335,52 @@ async fn apps_and_agents_are_refused_alike() {
 }
 
 #[tokio::test]
+async fn a_level_allows_exactly_its_own_methods() {
+    let both = Both::new().await;
+    login(&both.bridge.state, both.bridge.first).await;
+    // Enough to pass the grant check, but not to ask the user.
+    let malformed = json!({ "address": 1, "handle": 1, "offset": "x", "coinSpends": 1 });
+    let denied =
+        |outcome: Outcome| matches!(outcome, Err((code, _)) if code == "permission_denied");
+
+    let methods: Vec<_> = wallet_methods().iter().map(|m| m.name()).collect();
+    let mut all = BTreeSet::new();
+    for name in &methods {
+        let key = policy(name).capability.key();
+        all.insert(serde_json::from_value(json!(key)).unwrap());
+    }
+    // Apps get this one by requiring it, since the user can't grant it.
+    let price = UserBridgeCapability::WalletGetXchUsdPrice;
+    assert!(all.remove(&price));
+    // An app can't hold this together with sending, and no level has it.
+    assert!(all.remove(&UserBridgeCapability::WalletGetSecretKey));
+    let all: Vec<UserBridgeCapability> = all.into_iter().collect();
+
+    for level in AccessLevel::ALL {
+        let app = sage_app_at_level(*level, &[price], &all);
+        both.bridge.app.replace_committed(app);
+        both.set_agent_access(
+            AgentAccess::Level { level: *level },
+            WalletScope::AllWallets,
+        )
+        .await;
+
+        for name in &methods {
+            let allowed = level.capabilities().contains(&policy(name).capability);
+            if allowed && *name == "wallet.getXchUsdPrice" {
+                continue; // Has no parameters to refuse, so it would use the network.
+            }
+            let app = both.app(name, &malformed).await;
+            assert_eq!(denied(app), !allowed, "app {level:?} {name}");
+            if !NOT_FOR_AGENTS.contains(name) {
+                let agent = both.mcp.call(&tool(name), &malformed).await;
+                assert_eq!(denied(agent), !allowed, "agent {level:?} {name}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn apps_and_agents_get_the_same_results() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
@@ -401,15 +456,23 @@ async fn apps_and_agents_ask_the_user_the_same() {
 async fn holding_everything_does_not_skip_the_user() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
-    let everything = sage_mcp::grantable_capabilities().into_iter().collect();
-    both.grant_agent(everything, WalletScope::AllWallets).await;
-    for (name, params) in requests() {
-        if NOT_FOR_AGENTS.contains(&name) {
-            continue;
+    let everything = AgentAccess::Custom {
+        capabilities: sage_mcp::grantable_capabilities().into_iter().collect(),
+        can_request_permissions: false,
+    };
+    let level = AgentAccess::Level {
+        level: AccessLevel::Transact,
+    };
+    for access in [level, everything] {
+        both.set_agent_access(access, WalletScope::AllWallets).await;
+        for (name, params) in requests() {
+            if NOT_FOR_AGENTS.contains(&name) {
+                continue;
+            }
+            let (call, pending) = both.ask(name, &params).await;
+            both.broker.resolve(&pending.id, Decision::Reject).unwrap();
+            assert_eq!(call.await.unwrap().unwrap_err().0, "user_denied", "{name}");
         }
-        let (call, pending) = both.ask(name, &params).await;
-        both.broker.resolve(&pending.id, Decision::Reject).unwrap();
-        assert_eq!(call.await.unwrap().unwrap_err().0, "user_denied", "{name}");
     }
 
     // An app may ignore some of these, but an agent would take silence for agreement.

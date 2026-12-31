@@ -48,6 +48,7 @@ export function PermissionGrantsApprovalCard({ approval }: Props) {
   };
 
   const grantedPermissions: SageGrantedPermissionsView = {
+    level: null,
     capabilities,
     network: {
       whitelist: sharedNetworkWhitelist,

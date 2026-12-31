@@ -6,7 +6,8 @@ use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, GrantCapabilityOutcome,
     RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability,
-    get_user_capability_definition, grant_capability, parse_required_params,
+    ensure_user_has_not_fixed_access, get_user_capability_definition, grant_capability,
+    grant_failed, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +71,8 @@ impl BridgeMethod for AppRequestCapabilityGrant {
             return Ok(None);
         }
 
+        ensure_user_has_not_fixed_access(&ctx)?;
+
         let definition = get_user_capability_definition(params.capability);
 
         Ok(Some(RustBridgeApprovalRequest {
@@ -95,6 +98,7 @@ impl BridgeMethod for AppRequestCapabilityGrant {
             tools.host_state,
             &ctx.app.id(),
             params.capability,
+            ctx.approved,
         )
         .await
         {
@@ -117,11 +121,7 @@ impl BridgeMethod for AppRequestCapabilityGrant {
                 }
             }
 
-            Err(err) => {
-                return Err(BridgeMethodHandleError::internal_error(format!(
-                    "failed to grant requested capability: {err}"
-                )));
-            }
+            Err(err) => return Err(grant_failed("capability", &err)),
         };
 
         Ok(Box::new(result))

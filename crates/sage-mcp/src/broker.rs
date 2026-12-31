@@ -19,7 +19,7 @@ use std::{
 
 use sage_api::{GetNetwork, GetWallet};
 use sage_auth::{
-    APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerSource, Capability, Gate,
+    APPROVAL_TIMEOUT_MS, AccessLevel, ApprovalQueue, CallerId, CallerSource, Capability, Gate,
     MAX_PENDING_PER_CALLER, Pendable, Refusal, TooManyPending, validate_grant,
 };
 use sage_wallet_methods::{
@@ -313,11 +313,17 @@ fn requested_capabilities(arguments: &Value) -> Result<BTreeSet<Capability>, Too
         .collect()
 }
 
-fn may_not_ask() -> ToolError {
+fn may_not_ask(level: Option<AccessLevel>) -> ToolError {
+    let why = match level {
+        Some(_) => "the user gave this agent an access level",
+        None => "the user doesn't let this agent ask for more permissions",
+    };
     ToolError::new(
         "permission_denied",
-        "the user hasn't let this agent ask for more permissions. They can change its permissions \
-         in Sage's settings, under Agents",
+        format!(
+            "{why}, so asking won't change what it may do. They can change its access in Sage's \
+             settings, under Agents"
+        ),
     )
 }
 
@@ -482,7 +488,7 @@ impl AgentBroker {
     ) -> Result<CallOutcome, ToolError> {
         let own = self.agent(agent).await?;
         if !own.can_request_permissions {
-            return Err(may_not_ask());
+            return Err(may_not_ask(own.level));
         }
         tool.check_fields(&arguments)?;
         let asked = requested_capabilities(&arguments)?;
@@ -567,7 +573,7 @@ impl AgentBroker {
             AddedCapabilities::Added(agent) => permissions_json(&agent),
             AddedCapabilities::Revoked => Err(refused(&Refusal::CallerRevoked)),
             AddedCapabilities::Paused => Err(refused(&Refusal::CallerPaused)),
-            AddedCapabilities::MayNotAsk => Err(may_not_ask()),
+            AddedCapabilities::MayNotAsk(level) => Err(may_not_ask(level)),
             AddedCapabilities::Invalid(err) => {
                 Err(ToolError::new("invalid_request", err.to_string()))
             }
@@ -891,6 +897,43 @@ impl AgentBroker {
             })
         });
         Ok(pending.collect())
+    }
+
+    /// Why approving would add nothing, if the user has stopped the agent from asking meanwhile. The
+    /// request keeps waiting, so the dialog can say so.
+    pub async fn check_may_add(&self, id: &str) -> Result<(), ResolveError> {
+        let (token_hash, asked) = {
+            let requests = self.requests();
+            let mut waiting = requests.queue.iter().map(|pending| &pending.data);
+            match waiting.find(|ask| ask.record_id == id) {
+                Some(Ask {
+                    work: Work::Grant(asked),
+                    token_hash,
+                    ..
+                }) => (token_hash.clone(), asked.clone()),
+                _ => return Ok(()),
+            }
+        };
+        // What else could have changed is up to `resolve`.
+        let source = AgentCallerSource::new(self.0.store.clone(), token_hash);
+        let Ok(own) = source.agent().await else {
+            return Ok(());
+        };
+        if own.can_request_permissions {
+            return Ok(());
+        }
+        if asked.iter().all(|c| own.capabilities.contains(c)) {
+            let reason = "This agent already has what it asked for. Reject the request.";
+            return Err(ResolveError::Invalid(reason.to_string()));
+        }
+        let why = match own.level {
+            Some(_) => "You gave this agent an access level",
+            None => "You stopped this agent from asking for more permissions",
+        };
+        Err(ResolveError::Invalid(format!(
+            "{why}, so this can't be added. Reject the request. To allow it, change the agent's \
+             access in Settings and let it ask again."
+        )))
     }
 
     /// Applies what the user decided. An approved call runs in the background. A refused approval

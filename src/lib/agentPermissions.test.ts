@@ -7,12 +7,12 @@ import type {
 import { describe, expect, it } from 'vitest';
 import {
   agentGrantedPermissions,
+  agentLevelCapabilities,
   agentRequestedPermissions,
   defaultAgentWalletScope,
   groupAgentDefinitions,
   hasSelectableWallet,
   hasUnsavedAgentChanges,
-  initialAgentCapabilities,
   isAgentStoreUnavailable,
   isValidAgentPort,
   mcpClientSnippets,
@@ -28,7 +28,7 @@ const defA: AgentCapabilityView = {
   externallyObservable: false,
   revealsSecrets: false,
   group: 'read',
-  grantedByDefault: true,
+  levels: ['readOnly', 'transact'],
 };
 
 const defB: AgentCapabilityView = {
@@ -38,13 +38,14 @@ const defB: AgentCapabilityView = {
   externallyObservable: false,
   revealsSecrets: false,
   group: 'read',
-  grantedByDefault: true,
+  levels: ['readOnly', 'transact'],
 };
 
 function agentWith(capabilities: Capability[]): Agent {
   return {
     id: 'a',
     name: 'agent',
+    level: null,
     capabilities,
     walletScope: { kind: 'allWallets' },
     canRequestPermissions: true,
@@ -65,7 +66,7 @@ describe('toEditorDefinitions', () => {
         externallyObservable: true,
         revealsSecrets: false,
         group: 'lookUpOnline',
-        grantedByDefault: false,
+        levels: ['transact'],
       },
     ]);
     expect(d).toEqual({
@@ -78,6 +79,7 @@ describe('toEditorDefinitions', () => {
         requestableByApp: true,
         userGrantable: true,
       },
+      levels: ['transact'],
     });
   });
 
@@ -99,24 +101,10 @@ describe('agentRequestedPermissions', () => {
 describe('agentGrantedPermissions', () => {
   it('grants the capabilities with no network access', () => {
     expect(agentGrantedPermissions(['wallet.get_coins'])).toEqual({
+      level: null,
       capabilities: ['wallet.get_coins'],
       network: { whitelist: [], whitelistByNetwork: {} },
     });
-  });
-});
-
-describe('initialAgentCapabilities', () => {
-  it('grants only the defaults to a new agent', () => {
-    const unticked = { ...defB, grantedByDefault: false };
-    expect(initialAgentCapabilities(null, [defA, unticked])).toEqual([
-      defA.key,
-    ]);
-  });
-
-  it("keeps an existing agent's capabilities", () => {
-    expect(
-      initialAgentCapabilities(agentWith(['wallet.get_coins']), [defA, defB]),
-    ).toEqual(['wallet.get_coins']);
   });
 });
 
@@ -193,37 +181,75 @@ describe('hasSelectableWallet', () => {
   });
 });
 
+describe('agentLevelCapabilities', () => {
+  it('lists only what the level includes', () => {
+    const send: AgentCapabilityView = {
+      ...defB,
+      key: 'wallet.send_xch',
+      levels: ['transact'],
+    };
+    expect(agentLevelCapabilities('readOnly', [defA, send])).toEqual([
+      defA.key,
+    ]);
+    expect(agentLevelCapabilities('transact', [defA, send])).toEqual([
+      defA.key,
+      send.key,
+    ]);
+  });
+});
+
 describe('hasUnsavedAgentChanges', () => {
   const agent = agentWith(['wallet.get_coins']);
   const scope = agent.walletScope;
 
   it('is false for the untouched form', () => {
-    expect(hasUnsavedAgentChanges(agent, 'agent', null, scope, true)).toBe(
-      false,
-    );
+    expect(
+      hasUnsavedAgentChanges(agent, 'agent', null, null, scope, true),
+    ).toBe(false);
   });
 
   it('detects a renamed agent', () => {
-    expect(hasUnsavedAgentChanges(agent, 'renamed', null, scope, true)).toBe(
+    expect(
+      hasUnsavedAgentChanges(agent, 'renamed', null, null, scope, true),
+    ).toBe(true);
+  });
+
+  it('detects edited capabilities', () => {
+    expect(hasUnsavedAgentChanges(agent, 'agent', null, [], scope, true)).toBe(
       true,
     );
   });
 
-  it('detects edited capabilities', () => {
-    expect(hasUnsavedAgentChanges(agent, 'agent', [], scope, true)).toBe(true);
+  it('detects a level set on an agent with individual permissions', () => {
+    expect(
+      hasUnsavedAgentChanges(agent, 'agent', 'readOnly', null, scope, true),
+    ).toBe(true);
+  });
+
+  it('ignores individual choices for an agent with a level', () => {
+    const levelled: Agent = {
+      ...agent,
+      level: 'readOnly',
+      canRequestPermissions: false,
+    };
+    const unsaved = (level: 'readOnly' | 'transact' | null) =>
+      hasUnsavedAgentChanges(levelled, 'agent', level, [], scope, true);
+    expect(unsaved('readOnly')).toBe(false);
+    expect(unsaved('transact')).toBe(true);
+    expect(unsaved(null)).toBe(true);
   });
 
   it('detects a changed wallet scope', () => {
     const other: WalletScope = { kind: 'selectedWallets', fingerprints: [7] };
-    expect(hasUnsavedAgentChanges(agent, 'agent', null, other, true)).toBe(
-      true,
-    );
+    expect(
+      hasUnsavedAgentChanges(agent, 'agent', null, null, other, true),
+    ).toBe(true);
   });
 
   it('detects a change to asking for more permissions', () => {
-    expect(hasUnsavedAgentChanges(agent, 'agent', null, scope, false)).toBe(
-      true,
-    );
+    expect(
+      hasUnsavedAgentChanges(agent, 'agent', null, null, scope, false),
+    ).toBe(true);
   });
 });
 

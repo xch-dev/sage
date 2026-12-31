@@ -79,6 +79,7 @@ beforeEach(() => {
     {
       id: 'a',
       name: 'Trading bot',
+      level: null,
       capabilities: ['wallet.get_coins'],
       walletScope: { kind: 'allWallets' },
       canRequestPermissions: false,
@@ -237,26 +238,94 @@ describe('AgentSettings', () => {
         'a',
         {
           name: 'Trading bot',
-          capabilities: ['wallet.get_coins'],
+          access: {
+            kind: 'custom',
+            capabilities: ['wallet.get_coins'],
+            canRequestPermissions: true,
+          },
           walletScope: { kind: 'allWallets' },
-          canRequestPermissions: true,
         },
         1,
       ),
     );
   });
 
-  it('lets a new agent ask for more', async () => {
+  it('saves a level in place of the individual permissions', async () => {
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use a level' }));
+    expect(
+      screen.queryByText(/replaces the permissions you chose/),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Transact' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(commands.agentsUpdateAgent).toHaveBeenCalledWith(
+        'a',
+        {
+          name: 'Trading bot',
+          access: { kind: 'level', level: 'transact' },
+          walletScope: { kind: 'allWallets' },
+        },
+        1,
+      ),
+    );
+  });
+
+  it('starts a new agent on Read only, and individually with what that allows', async () => {
+    const capability = (key: string, label: string, levels: string[]) => ({
+      key,
+      label,
+      description: label,
+      externallyObservable: false,
+      revealsSecrets: false,
+      group: 'read',
+      levels,
+    });
+    commands.agentsListCapabilities.mockResolvedValue([
+      capability('wallet.get_coins', 'Read coins', ['readOnly', 'transact']),
+      capability('wallet.send_xch', 'Send XCH', ['transact']),
+    ]);
     renderWith({ running: false, error: null });
     const add = screen.getByRole<HTMLButtonElement>('button', {
       name: 'Add agent',
     });
     await waitFor(() => expect(add.disabled).toBe(false));
     fireEvent.click(await screen.findByRole('button', { name: 'Add agent' }));
+    const level = await screen.findByRole<HTMLInputElement>('radio', {
+      name: 'Read only',
+    });
+    expect(level.checked).toBe(true);
+    expect(
+      screen.queryByRole('switch', { name: /Can ask for more/ }),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Choose individually' }),
+    );
+    const granted = (name: RegExp) =>
+      screen.getByRole<HTMLInputElement>('checkbox', { name });
+    expect(granted(/Read coins/).checked).toBe(true);
+    expect(granted(/Send XCH/).checked).toBe(false);
     const ask = await screen.findByRole('switch', {
       name: 'Can ask for more permissions',
     });
     expect(ask.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('can rotate the token of an agent with a level', async () => {
+    const [agent] = await commands.agentsListAgents();
+    commands.agentsListAgents.mockResolvedValue([
+      { ...agent, level: 'readOnly' },
+    ]);
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }));
+    const rotate = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Rotate token',
+    });
+    expect(rotate.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'Transact' }));
+    expect(rotate.disabled).toBe(true);
   });
 
   it('shows how to connect each client once an agent has a token', async () => {

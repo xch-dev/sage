@@ -212,6 +212,7 @@ const [, systemSdkHash] = await Promise.all([
       'Cargo.lock',
       'crates/sage-apps/Cargo.toml',
       'crates/sage-apps/src',
+      'crates/sage-auth/src',
       'packages/sage-system-app-sdk/package.json',
       'packages/sage-system-app-sdk/scripts',
       'packages/sage-system-app-sdk/src',

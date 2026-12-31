@@ -10,7 +10,7 @@ workspace = true
 sage = { workspace = true }
 sage-api = { workspace = true, features = ["tauri"] }
 sage-assets = { workspace = true }
-sage-auth = { workspace = true }
+sage-auth = { workspace = true, features = ["tauri"] }
 sage-wallet-methods = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

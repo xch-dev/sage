@@ -78,6 +78,9 @@ export function AppModalShell({
     return () => cancelAnimationFrame(frame);
   }, [requireScrollEnd, updateScrolledToEnd, onScrollEndChange]);
 
+  // Content can grow without a scroll event, such as after picking an access level.
+  useEffect(updateScrolledToEnd, [children, updateScrolledToEnd]);
+
   return (
     <SystemModalShell
       contentClassName={['p-0 overflow-hidden', contentClassName].join(' ')}

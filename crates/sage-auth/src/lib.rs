@@ -6,6 +6,7 @@
 //! Use owner-only if unsure. Never add an operation to an existing capability unless it returns
 //! data that capability already gives.
 
+mod access_level;
 mod approval;
 mod caller;
 mod capability;
@@ -18,6 +19,7 @@ mod rules;
 #[cfg(test)]
 mod test_utils;
 
+pub use access_level::*;
 pub use approval::*;
 pub use caller::*;
 pub use capability::*;

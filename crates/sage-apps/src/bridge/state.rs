@@ -12,8 +12,8 @@ use tokio::sync::{Mutex, Notify, oneshot};
 
 use crate::{
     AppsHostState, BridgeRegistryKind, PendingAppApproval, PendingBridgeApprovalView,
-    RustBridgeResponse, answer_pending_approval, comms_debug, emit_bridge_approvals_changed,
-    sync_bridge_approval_runtime, unix_timestamp_ms,
+    RustBridgeRequest, RustBridgeResponse, answer_pending_approval, comms_debug,
+    emit_bridge_approvals_changed, sync_bridge_approval_runtime, unix_timestamp_ms,
 };
 
 /// How long an approval waits when the app hasn't subscribed, so its answer is returned from the
@@ -124,6 +124,21 @@ pub(crate) async fn list_pending_approvals(
     let pending = apps_state.bridge.pending_approvals.lock().await;
 
     pending.iter().map(Into::into).collect()
+}
+
+/// The app and request behind an approval that is still waiting.
+pub(crate) async fn waiting_request(
+    bridge: &BridgeState,
+    approval_id: &str,
+) -> Option<(String, BridgeRegistryKind, RustBridgeRequest)> {
+    let queue = bridge.pending_approvals.lock().await;
+    let pending = queue.iter().find(|pending| pending.id() == approval_id)?;
+    let data = &pending.data;
+    Some((
+        data.app_id.clone(),
+        data.registry_kind,
+        data.request.clone(),
+    ))
 }
 
 /// Removes an approval. Whoever gets it answers it, so the user's decision and the expiry can't

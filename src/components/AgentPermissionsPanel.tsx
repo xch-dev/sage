@@ -1,4 +1,5 @@
 import type {
+  AccessLevel,
   AgentCapabilityGroup,
   AgentCapabilityView,
   Capability,
@@ -17,6 +18,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useMemo } from 'react';
 import {
+  AccessLevelEditor,
   PermissionEditor,
   WalletScopeEditor,
   type WalletScopeEditorWallet,
@@ -24,6 +26,9 @@ import {
 
 interface AgentPermissionsPanelProps {
   definitions: AgentCapabilityView[];
+  level: AccessLevel | null;
+  onLevelChange: (level: AccessLevel | null) => void;
+  replacesIndividual?: boolean;
   capabilities: Capability[];
   onCapabilitiesChange: (capabilities: Capability[]) => void;
   walletScope: WalletScope;
@@ -45,8 +50,20 @@ function groupTitle(group: AgentCapabilityGroup): string {
   }
 }
 
+export function accessLevelLabel(level: AccessLevel): string {
+  switch (level) {
+    case 'readOnly':
+      return t`Read only`;
+    case 'transact':
+      return t`Transact`;
+  }
+}
+
 export function AgentPermissionsPanel({
   definitions,
+  level,
+  onLevelChange,
+  replacesIndividual = false,
   capabilities,
   onCapabilitiesChange,
   walletScope,
@@ -87,12 +104,29 @@ export function AgentPermissionsPanel({
               AI model.
             </Trans>
           </p>
-          {groups.length === 0 && (
+          <AccessLevelEditor
+            level={level}
+            onLevelChange={onLevelChange}
+            replaces={replacesIndividual}
+            disabled={disabled}
+            labels={{
+              heading: t`Access`,
+              useLevel: t`Use a level`,
+              chooseIndividually: t`Choose individually`,
+              readOnly: accessLevelLabel('readOnly'),
+              readOnlyDescription: t`See balances, coins, transactions, public keys, handles Sage already verified and your address book.`,
+              transact: accessLevelLabel('transact'),
+              transactDescription: t`Also send, sign, make offers and look up handles online. Sage asks you each time, except to look up a handle or broadcast a transaction that is already signed.`,
+              fixed: t`This agent can't ask for more. Only you can change its access.`,
+              replaces: t`Saving replaces the permissions you chose individually.`,
+            }}
+          />
+          {level === null && groups.length === 0 && (
             <p className='text-sm text-muted-foreground'>
               <Trans>No permissions are available.</Trans>
             </p>
           )}
-          {groups.map((entry) => (
+          {(level === null ? groups : []).map((entry) => (
             <PermissionEditor
               key={entry.group}
               requestedPermissions={entry.requested}

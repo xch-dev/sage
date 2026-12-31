@@ -106,6 +106,7 @@ async fn an_approved_send_happens_once() -> Result<()> {
     let agent = Agent {
         id: "agent".to_string(),
         name: "Agent".to_string(),
+        level: None,
         capabilities: [Capability::WalletSendXch].into(),
         wallet_scope: WalletScope::AllWallets,
         can_request_permissions: false,

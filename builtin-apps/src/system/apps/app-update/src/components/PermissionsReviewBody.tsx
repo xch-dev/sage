@@ -125,6 +125,9 @@ export function PermissionsReviewBody({
               grantedPermissions,
             )}
             capabilityDefinitions={state.definitions}
+            replacesIndividual={
+              state.app.common.grantedPermissions.level === null
+            }
             editable={!submitting}
             onGrantedPermissionsChange={setGrantedPermissions}
           />

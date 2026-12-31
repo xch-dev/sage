@@ -53,6 +53,7 @@ export function initialGrantedPermissionsInput(
   definitions: SageAppCapabilityDefinitionView[],
 ): SageGrantedPermissionsInput {
   return {
+    level: null,
     capabilities: sortCapabilities(
       (manifest.permissions.capabilities.required ?? []).filter((capability) =>
         isUserGrantableCapabilityDefinition(definitions, capability),
@@ -71,6 +72,7 @@ export function initialGrantedPermissionsInput(
 
 export function emptyGrantedPermissionsInput(): SageGrantedPermissionsInput {
   return {
+    level: null,
     capabilities: [],
     network: {
       whitelist: [],
@@ -117,6 +119,7 @@ export function inputToGrantedPermissionsView(
   permissions: SageGrantedPermissionsInput,
 ): SageGrantedPermissionsView {
   return {
+    level: permissions.level,
     capabilities: [...new Set(permissions.capabilities ?? [])].sort((a, b) =>
       a.localeCompare(b),
     ) as UserBridgeCapability[],

@@ -633,6 +633,15 @@ syncEvent: "sync-event"
 
 /** user-defined types **/
 
+/**
+ * What the user can fix an app's or agent's access to, instead of choosing each capability. Each
+ * level includes the one before. Approvals are the same as without a level.
+ */
+export type AccessLevel = "readOnly" | 
+/**
+ * Also send, sign, make offers, broadcast and look up handles online.
+ */
+"transact"
 export type Action = ({ type: "send" } & SendAction) | ({ type: "mint_nft" } & MintNftAction) | ({ type: "update_nft" } & UpdateNftAction) | ({ type: "fee" } & FeeAction)
 /**
  * Add a contact to the address book
@@ -752,15 +761,31 @@ export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "
 /**
  * A registered agent and its grant.
  */
-export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; 
+export type Agent = { id: string; name: string; 
 /**
- * Whether it may ask the user for more permissions.
+ * What the user fixed its access to, unless they chose its permissions one by one.
+ */
+level: AccessLevel | null; 
+/**
+ * What it may do now, whichever way the user chose it.
+ */
+capabilities: Capability[]; walletScope: WalletScope; 
+/**
+ * Whether it may ask the user for more permissions. Never with a level.
  */
 canRequestPermissions: boolean; 
 /**
  * Whether the user has stopped it for now.
  */
 paused: boolean; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
+/**
+ * How the user chose what an agent may do.
+ */
+export type AgentAccess = 
+/**
+ * Only the user can change it, so the agent can't ask for more.
+ */
+{ kind: "level"; level: AccessLevel } | { kind: "custom"; capabilities: Capability[]; canRequestPermissions: boolean }
 /**
  * What the dialog shows: the card for a wallet call, as for apps, or for permissions.
  */
@@ -790,13 +815,13 @@ export type AgentCapabilityGroup = "read" | "lookUpOnline" |
  */
 export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean; group: AgentCapabilityGroup; 
 /**
- * Whether it's ticked for a new agent.
+ * The access levels that include it.
  */
-grantedByDefault: boolean }
+levels: AccessLevel[] }
 /**
  * What the user can set about an agent.
  */
-export type AgentEdit = { name: string; capabilities: Capability[]; walletScope: WalletScope; canRequestPermissions: boolean }
+export type AgentEdit = { name: string; access: AgentAccess; walletScope: WalletScope }
 export type AgentGrantBody = { kind: "permissionGrants"; capabilities: AgentCapabilityView[] }
 export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
 /**
@@ -4072,8 +4097,14 @@ export type SageAppUrlPreview = { appUrl: SageAppUrl; manifestHash: string; mani
 export type SageAppView = ({ kind: "system" } & SystemSageAppView) | ({ kind: "user" } & UserSageAppView)
 export type SageAppWalletScope = { kind: "allWallets" } | { kind: "selectedWallets"; fingerprints: number[] }
 export type SageAppsError = { kind: ErrorKind; reason: string }
+export type SageGrantedNetworkPermissionsInput = { whitelist?: SageNetworkWhitelistEntry[]; whitelistByNetwork?: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type SageGrantedNetworkPermissionsView = { whitelist: SageNetworkWhitelistEntryView[]; whitelistByNetwork?: Partial<{ [key in string]: SageNetworkWhitelistEntryView[] }> }
-export type SageGrantedPermissionsView = { capabilities: UserBridgeCapability[]; network: SageGrantedNetworkPermissionsView }
+export type SageGrantedPermissionsInput = { 
+/**
+ * Limits the wallet capabilities in `capabilities`, and stops the app from asking for more.
+ */
+level: AccessLevel | null; capabilities: UserBridgeCapability[]; network: SageGrantedNetworkPermissionsInput }
+export type SageGrantedPermissionsView = { level: AccessLevel | null; capabilities: UserBridgeCapability[]; network: SageGrantedNetworkPermissionsView }
 export type SageGrantedSystemPermissionsView = { capabilities: SystemBridgeCapability[] }
 export type SageNetworkWhitelistEntry = { scheme: string; host: string }
 export type SageNetworkWhitelistEntryView = { scheme: string; host: string }
@@ -4847,7 +4878,11 @@ export type UpdateOptionResponse = Record<string, never>
 export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.get_token_names" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
 export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantableCapabilities: UserBridgeCapability[]; requiredNetworkWhitelist: SageNetworkWhitelistEntry[]; requiredNetworkWhitelistByNetwork: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
-export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; decision: UserSageAppPendingUpdateDecisionView }
+export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; 
+/**
+ * What the app keeps after the update, and the websites that the update requires.
+ */
+kept: SageGrantedPermissionsInput; decision: UserSageAppPendingUpdateDecisionView }
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }
 export type UserSageAppView = { common: SageAppCommonView; source: UserSageAppSource; pendingUpdate?: UserSageAppPendingUpdateView | null }
 /**

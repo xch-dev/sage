@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fs, sync::Arc};
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
 use sage_api::{ImportWallet, Login};
+use sage_auth::AccessLevel;
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 
@@ -65,6 +66,70 @@ pub(crate) fn sage_app(
         ),
     )
     .unwrap();
+    let granted = SageGrantedPermissions::new_with_extra_granted_capabilities(
+        &requested,
+        granted.iter().copied().filter(|c| *c != auto_submit),
+        granted.iter().copied().filter(|c| *c == auto_submit),
+        [],
+        BTreeMap::new(),
+    )
+    .unwrap();
+    installed_app(requested, granted)
+}
+
+/// An app that asks for these and has the level.
+pub(crate) fn sage_app_at_level(
+    level: AccessLevel,
+    required: &[UserBridgeCapability],
+    optional: &[UserBridgeCapability],
+) -> SageApp {
+    let requested = SageRequestedPermissions::new(
+        SageRequestedNetworkPermissions::default(),
+        SageRequestedCapabilities::new(required.iter().copied(), optional.iter().copied()),
+    )
+    .unwrap();
+    let allowed = requested.capabilities().user_grantable().into_iter();
+    let allowed = allowed.filter(|capability| capability.is_in_level(level));
+    let granted = SageGrantedPermissionsInput::at_level(level, allowed)
+        .resolve(&requested)
+        .unwrap();
+    installed_app(requested, granted)
+}
+
+/// An app that can read coins and `sites`, and asks for sending and `more_sites` too.
+pub(crate) fn app_asking_for(
+    level: Option<AccessLevel>,
+    sites: &[&str],
+    more_sites: &[&str],
+) -> SharedSageApp {
+    let entries = |hosts: &[&str]| -> Vec<_> {
+        let entry = |host: &&str| SageNetworkWhitelistEntry::new("https", *host).unwrap();
+        hosts.iter().map(entry).collect()
+    };
+    let read = UserBridgeCapability::WalletGetCoins;
+    let on_mainnet = SageRequestedNetworkWhitelist::new([], entries(more_sites));
+    let requested = SageRequestedPermissions::new(
+        SageRequestedNetworkPermissions::new(
+            entries(sites),
+            entries(more_sites),
+            [("mainnet".to_string(), on_mainnet)],
+        )
+        .unwrap(),
+        SageRequestedCapabilities::new([], [read, UserBridgeCapability::WalletSendXch]),
+    )
+    .unwrap();
+    let granted = SageGrantedPermissions::with_level(
+        &requested,
+        level,
+        [read],
+        entries(sites),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    SharedSageApp::new(installed_app(requested, granted))
+}
+
+fn installed_app(requested: SageRequestedPermissions, granted: SageGrantedPermissions) -> SageApp {
     let manifest = SageAppPackageManifest::try_from(SageAppPackageManifestParts {
         manifest_version: SageAppManifestVersion(0),
         name: "test app".to_string(),
@@ -74,20 +139,12 @@ pub(crate) fn sage_app(
             tested_max: None,
         },
         version: "1.0.0".to_string(),
-        permissions: requested.clone(),
+        permissions: requested,
         files: vec![SageAppManifestFile::new("index.html", "a".repeat(64), 1).unwrap()],
         entry: Some("index.html".to_string()),
         author: None,
         donation: None,
     })
-    .unwrap();
-    let granted = SageGrantedPermissions::new_with_extra_granted_capabilities(
-        &requested,
-        granted.iter().copied().filter(|c| *c != auto_submit),
-        granted.iter().copied().filter(|c| *c == auto_submit),
-        [],
-        BTreeMap::new(),
-    )
     .unwrap();
     // The files are only looked at here.
     let dir = TempDir::new().unwrap();

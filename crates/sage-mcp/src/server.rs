@@ -493,7 +493,7 @@ impl ServerHandler for AgentMcpHandler {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, time::Duration};
+    use std::time::Duration;
 
     use axum::{
         Router,
@@ -506,7 +506,7 @@ mod tests {
     use futures::StreamExt;
     use sage::Sage;
     use sage_api::Logout;
-    use sage_auth::{Capability, Gate, WalletScope};
+    use sage_auth::{AccessLevel, Capability, Gate, WalletScope};
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
     use tokio::{
@@ -516,7 +516,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::{AgentEdit, NoHost, agent, grantable_capabilities, login, open_store, two_wallets};
+    use crate::{
+        AgentAccess, AgentEdit, NoHost, agent, custom, grantable_capabilities, login, open_store,
+        two_wallets,
+    };
 
     const PROTOCOL_VERSION: &str = "2025-06-18";
     const VERSION: &str = "9.9.9-test";
@@ -853,20 +856,37 @@ mod tests {
         let ask = async || {
             let (_, permissions) = call_text(&f, &auth, &session, "get_permissions").await;
             let permissions: Value = serde_json::from_str(&permissions).unwrap();
-            let (_, denied) = call_text(&f, &auth, &session, "get_version").await;
+            // Not allowed in any of the states below.
+            let (is_error, denied) = call_text(&f, &auth, &session, "send_xch").await;
+            assert!(is_error && denied.contains("permission_denied"), "{denied}");
             let hint = denied.contains("request_permissions");
-            (permissions["canRequest"].clone(), hint)
+            (
+                permissions["level"].clone(),
+                permissions["canRequest"].clone(),
+                hint,
+            )
         };
-        assert_eq!(ask().await, (json!(false), false));
+        assert_eq!(ask().await, (json!(null), json!(false), false));
 
         let edit = AgentEdit {
-            can_request_permissions: true,
+            access: custom(&[], true),
             ..f.agent.edit()
         };
         f.db.update_agent(&f.agent.id, &edit, f.agent.updated_at_ms)
             .await
             .unwrap();
-        assert_eq!(ask().await, (json!(true), true));
+        assert_eq!(ask().await, (json!(null), json!(true), true));
+
+        let level = AccessLevel::ReadOnly;
+        let agent = f.db.get_agent(&f.agent.id).await.unwrap().unwrap();
+        let edit = AgentEdit {
+            access: AgentAccess::Level { level },
+            ..agent.edit()
+        };
+        f.db.update_agent(&agent.id, &edit, agent.updated_at_ms)
+            .await
+            .unwrap();
+        assert_eq!(ask().await, (json!("readOnly"), json!(false), false));
     }
 
     #[tokio::test]
@@ -1026,7 +1046,7 @@ mod tests {
     async fn a_capability_removed_while_a_call_waits_is_refused() {
         let text = call_while(async |f| {
             let none = AgentEdit {
-                capabilities: BTreeSet::new(),
+                access: custom(&[], false),
                 ..f.agent.edit()
             };
             f.db.update_agent(&f.agent.id, &none, f.agent.updated_at_ms)
@@ -1192,7 +1212,7 @@ mod tests {
         let session = initialize(&f.router, &auth).await;
 
         let none = AgentEdit {
-            capabilities: BTreeSet::new(),
+            access: custom(&[], false),
             ..f.agent.edit()
         };
         f.db.update_agent(&f.agent.id, &none, f.agent.updated_at_ms)

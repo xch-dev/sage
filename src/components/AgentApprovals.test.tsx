@@ -10,7 +10,7 @@ import {
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentApprovalView } from '@/bindings';
+import type { AgentApprovalView, AgentCapabilityView } from '@/bindings';
 import { AgentApprovals } from './AgentApprovals';
 import {
   PromptTurnProvider,
@@ -301,8 +301,8 @@ describe("an agent's request", () => {
       externallyObservable: false,
       revealsSecrets: false,
       group: 'read',
-      grantedByDefault: false,
-    } as const;
+      levels: ['readOnly', 'transact'],
+    } satisfies AgentCapabilityView;
     await show([
       request({
         body: { kind: 'permissionGrants', capabilities: [capability] },
