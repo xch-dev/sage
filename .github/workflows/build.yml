@@ -181,6 +181,13 @@ jobs:
         run: ${{ matrix.build }}
         env:
           CI: true
+          # Links the Visual C++ runtime into Sage on Windows. The Tauri CLI set this itself before 2.12.
+          # tauri-build does it by default from 2.7, so remove this when upgrading to that.
+          STATIC_VCRUNTIME: 'true'
+
+      - name: Check Windows packages
+        if: startsWith(matrix.platform_name, 'Windows')
+        run: node scripts/check-windows-packages.mjs target/${{ matrix.platform_name == 'Windows (ARM)' && 'aarch64-pc-windows-msvc/' || '' }}release/bundle
 
       # MacOS
       - name: Upload APP (MacOS)
