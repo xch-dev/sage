@@ -144,6 +144,9 @@ function appsCommand(cmd: string, args: Record<string, unknown>): unknown {
         args: ['--mcp'],
         root: null,
       };
+    // Nothing is saved, as if the user cancelled.
+    case 'agents_save_desktop_extension':
+      return false;
     case 'agents_list_approvals':
       agentRequests = agentRequests.filter(
         (request) => request.expiresAtMs > Date.now(),

@@ -17,6 +17,7 @@ import { AgentSettings } from './AgentSettings';
 const commands = vi.hoisted(() => ({
   agentsGetServerStatus: vi.fn(),
   agentsGetLauncherCommand: vi.fn(),
+  agentsSaveDesktopExtension: vi.fn(),
   agentsStartServer: vi.fn(),
   agentsStopServer: vi.fn(),
   agentsSetRunOnStartup: vi.fn(),
@@ -33,9 +34,10 @@ const commands = vi.hoisted(() => ({
 const addError = vi.hoisted(() => vi.fn());
 const promptIfEnabled = vi.hoisted(() => vi.fn());
 const writeText = vi.hoisted(() => vi.fn());
+const platform = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText }));
-vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform }));
 
 vi.mock('@/bindings', () => ({
   commands,
@@ -85,6 +87,7 @@ function serverStatus(changes: Partial<AgentServerStatus> = {}) {
 }
 
 beforeEach(() => {
+  platform.mockReturnValue('macos');
   promptIfEnabled.mockResolvedValue(true);
   serverStatus();
   commands.agentsGetLauncherCommand.mockResolvedValue({
@@ -494,6 +497,44 @@ describe('AgentSettings', () => {
     ).toBeDefined();
   });
 
+  async function showDesktopSetup() {
+    await showSetup();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Claude Desktop' }));
+  }
+
+  it('saves the Claude Desktop extension, and says so only if it was saved', async () => {
+    commands.agentsSaveDesktopExtension.mockResolvedValue(false);
+    await showDesktopSetup();
+    const save = await screen.findByRole('button', { name: 'Save extension' });
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toHaveProperty('disabled', false));
+    expect(save.textContent).toBe('Save extension');
+
+    commands.agentsSaveDesktopExtension.mockResolvedValue(true);
+    fireEvent.click(save);
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(addError).not.toHaveBeenCalled();
+  });
+
+  it('reports an extension that could not be saved', async () => {
+    const error = { kind: 'internal', reason: 'The disk is full.' };
+    commands.agentsSaveDesktopExtension.mockRejectedValue(error);
+    await showDesktopSetup();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Save extension' }),
+    );
+    await waitFor(() => expect(addError).toHaveBeenCalledWith(error));
+    expect(screen.queryByRole('button', { name: 'Saved' })).toBeNull();
+  });
+
+  it('shows only the Claude Desktop config on Linux', async () => {
+    platform.mockReturnValue('linux');
+    await showDesktopSetup();
+    await screen.findByRole('button', { name: 'Copy config' });
+    expect(screen.queryByRole('button', { name: 'Save extension' })).toBeNull();
+    expect(screen.queryByText('Use the config file instead')).toBeNull();
+  });
+
   it('says why Claude Desktop cannot start Sage', async () => {
     commands.agentsGetLauncherCommand.mockRejectedValue({
       kind: 'internal',
@@ -502,6 +543,7 @@ describe('AgentSettings', () => {
     await showSetup();
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Claude Desktop' }));
     expect(await screen.findByText('Move Sage first.')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Save extension' })).toBeNull();
   });
 
   it('offers to run on startup with a new token, and keeps the switch once on', async () => {
