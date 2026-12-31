@@ -35,7 +35,7 @@ utoipa = { workspace = true }
 futures = "0.3.32"
 hex = { workspace = true }
 rand = { workspace = true }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 specta = { workspace = true, features = ["derive"], optional = true }
