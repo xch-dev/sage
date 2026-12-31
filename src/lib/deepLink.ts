@@ -46,19 +46,6 @@ type ParseResult =
   | { ok: true; link: DeepLink }
   | { ok: false; error: DeepLinkError; action?: string };
 
-function decodeQueryString(queryString: string): URLSearchParams {
-  // Android's Intent system truncates a URL at the first literal `&`, so senders
-  // targeting Android encode the parameter separators as `%26` instead. Unescape
-  // those separators only when the string actually has that shape - blanket
-  // decoding a well-formed query string first would promote an encoded `&`, `+`
-  // or `%` *inside* a value (a memo, typically) into a structural character and
-  // silently corrupt it.
-  if (!queryString.includes('&') && queryString.includes('%26')) {
-    return new URLSearchParams(queryString.replace(/%26/g, '&'));
-  }
-  return new URLSearchParams(queryString);
-}
-
 function isMojos(value: string | null): value is string {
   return !!value && /^\d{1,20}$/.test(value) && BigInt(value) <= MAX_U64;
 }
@@ -181,14 +168,8 @@ export function isDeepLink(text: string): boolean {
   return text.trim().toLowerCase().startsWith(SCHEME_PREFIX);
 }
 
-// Separates parameters with `%26`, which the parser accepts on every platform
-// and Android doesn't truncate at. The values here are bech32 or hex, so none
-// contains an encoded `&` that would be mistaken for a separator.
 function buildLink(action: string, params: Record<string, string>) {
-  const query = Object.entries(params)
-    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
-    .join('%26');
-  return `${SCHEME_PREFIX}${action}?${query}`;
+  return `${SCHEME_PREFIX}${action}?${new URLSearchParams(params)}`;
 }
 
 /** Builds a link that opens the send screen to pay `address`, if it's valid. */
@@ -225,7 +206,7 @@ export function parseDeepLinkUrl(url: string): ParseResult {
     return { ok: false, error: 'missing_action' };
   }
 
-  const params = decodeQueryString(queryString);
+  const params = new URLSearchParams(queryString);
   let link: DeepLink | null;
   switch (action) {
     case 'take_offer':

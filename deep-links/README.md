@@ -100,41 +100,15 @@ sage:install_app?url=https://xch.place
 - **Confirmation:** a link from outside Sage, such as from a web page, shows its address, offer or app and asks "Open this link?" first. A second link that arrives meanwhile is ignored. Opening it replaces the current page, and an offer can load images from addresses its maker chose, which reveals the user's IP address. A link scanned or pasted in Sage opens straight away if it's what the page is for: a `send` link on the send page, or a `take_offer` link on the offers pages. Any other asks too.
 - **Notice:** pages opened by a `send` or `take_offer` link show an "Opened from a link" notice, so prefilled details aren't mistaken for the user's own.
 - **Scanning and pasting:** a `sage:` link scanned from a QR code, read from an image, or pasted with a field's paste button is handled like any other link, rather than being put into the field. That lets one QR code work with a phone camera and with Sage's own scanner.
-- **Copy Sage link:** the Receive dialog has a "Copy Sage link" button that builds `sage:send?address=<receive address>` (plus `asset_id` for a CAT). The saved-offer menu has "Copy Sage link" for `sage:take_offer?offer=...`, disabled when the offer is too large for a link. Both separate parameters with `%26`, so they work on Android as-is.
+- **Copy Sage link:** the Receive dialog has a "Copy Sage link" button that builds `sage:send?address=<receive address>` (plus `asset_id` for a CAT). The saved-offer menu has "Copy Sage link" for `sage:take_offer?offer=...`, disabled when the offer is too large for a link.
 
-## Android URL Encoding Requirement
+## Separators
 
-**Important:** On Android, the `&` character in query parameters must be URL-encoded as `%26`. Android's Intent system interprets literal `&` as a command separator, which causes the URL to be truncated at the first `&`.
-
-| Platform | `&` (literal) | `%26` (encoded) |
-| -------- | ------------- | --------------- |
-| Android  | URL truncated | Works           |
-| iOS      | Works         | Works           |
-| macOS    | Works         | Works           |
-| Windows  | Works         | Works           |
-| Linux    | Works         | Works           |
-
-**For cross-platform compatibility, always use `%26` instead of `&` in deep link URLs with multiple query parameters.**
-
-**Correct (works everywhere):**
+Separate parameters with a plain `&` and percent-encode the values, as in any URL. An `&` inside a memo is written `%26`:
 
 ```
-sage:send?address=xch1abc...%26amount=1000000000000%26fee=1000000%26memos=hello
+sage:send?address=xch1abc...&amount=1000000000000&fee=1000000&memos=salt%26pepper
 ```
-
-**Incorrect (fails on Android):**
-
-```
-sage:send?address=xch1abc...&amount=1000000000000&fee=1000000&memos=hello
-```
-
-The app handles both formats, but Android will truncate URLs with literal `&` before they reach the app.
-
-### How the app disambiguates the two formats
-
-The parser treats a query string as `%26`-separated **only** when it contains no literal `&`. A query string with any literal `&` is parsed as a normal URL, so an encoded `&`, `+`, or `%` inside a value (a memo, typically) survives intact.
-
-The consequence is that the `%26` form cannot carry a literal `&` inside a memo — every `%26` in that form is read as a separator. If a memo needs an `&`, use the literal-`&` separator form and accept that it won't work on Android.
 
 ## Multiple instances (`SAGE_ROOT`)
 
@@ -363,8 +337,8 @@ The generated manifest includes:
    # Offer link
    adb shell am start -a android.intent.action.VIEW -d "sage:take_offer?offer=offer1qqr83wcuu..."
 
-   # Address link with parameters (note: use %26 for &)
-   adb shell am start -a android.intent.action.VIEW -d "sage:send?address=xch1abc...%26amount=1000000000000%26fee=1000000%26memos=hello"
+   # Address link with parameters (quoted twice, see below)
+   adb shell "am start -a android.intent.action.VIEW -d 'sage:send?address=xch1abc...&amount=1000000000000&fee=1000000&memos=hello'"
    ```
 
 #### Development Testing
@@ -379,9 +353,9 @@ pnpm tauri android dev
 adb shell am start -a android.intent.action.VIEW -d "sage:take_offer?offer=offer1qqr83wcuu..."
 ```
 
-#### URL Encoding Note
+#### Quoting links for `adb shell`
 
-When testing address links with multiple query parameters, remember to use `%26` instead of `&`. See [Android URL Encoding Requirement](#android-url-encoding-requirement) for details.
+`adb shell` runs its command through the device's own shell, where an unquoted `&` ends the command. Put the whole `am start` command in double quotes and the link in single quotes, as above, or only the first parameter arrives. Links tapped in an app or browser aren't affected.
 
 ---
 
@@ -464,17 +438,9 @@ The following capabilities are required:
 - Check `adb logcat` for any activity resolution errors
 - Ensure no other app has registered the same scheme
 
-### Query parameters missing on Android
+### Query parameters missing when testing with `adb`
 
-If only the address is populated but amount, fee, or memos are missing, the URL likely contains literal `&` characters. Android's Intent system truncates URLs at the first `&`. Use `%26` instead:
-
-```
-# Wrong - parameters after first & will be lost
-sage:send?address=xch1...&amount=100&fee=100&memos=test
-
-# Correct - all parameters will be received
-sage:send?address=xch1...%26amount=100%26fee=100%26memos=test
-```
+If only the first parameter arrives, the device's shell cut the link at the first `&`. See [Quoting links for `adb shell`](#quoting-links-for-adb-shell).
 
 ## References
 

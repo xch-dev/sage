@@ -175,11 +175,9 @@ describe('parseDeepLinkUrl', () => {
         `https://dexie.space/offers/${'a'.repeat(129)}`,
       ]) {
         const url = encodeURIComponent(raw);
-        // Literal & separator so the encoded value is not split
-        expect(
-          parseDeepLinkUrl(`sage:take_offer?fee=1&url=${url}`).ok,
-          raw,
-        ).toBe(false);
+        expect(parseDeepLinkUrl(`sage:take_offer?url=${url}`).ok, raw).toBe(
+          false,
+        );
       }
     });
 
@@ -292,20 +290,14 @@ describe('parseDeepLinkUrl', () => {
       });
     });
 
-    it('treats %26 as a separator when there is no literal &', () => {
-      const result = parseDeepLinkUrl(
-        `sage:send?address=${XCH}%26amount=10%26fee=2%26memos=hello`,
-      );
-      expect(result.ok && result.link).toEqual({
-        action: 'send',
-        address: XCH,
-        amount: '10',
-        fee: '2',
-        memos: 'hello',
+    it('rejects %26 as a separator', () => {
+      expect(parseDeepLinkUrl(`sage:send?address=${XCH}%26amount=10`)).toEqual({
+        ok: false,
+        error: 'invalid_params',
       });
     });
 
-    it('keeps an encoded & inside a value when literal & separators are used', () => {
+    it('keeps an encoded & inside a value', () => {
       const result = parseDeepLinkUrl(
         `sage:send?address=${XCH}&memos=salt%26pepper`,
       );
@@ -377,10 +369,10 @@ describe('link builders', () => {
     });
   });
 
-  it('separates parameters with %26 so Android keeps the asset id', () => {
-    const link = buildSendLink(XCH, ASSET_ID);
-    expect(link).not.toContain('&');
-    expect(link).toContain('%26asset_id=');
+  it('separates parameters with &', () => {
+    expect(buildSendLink(XCH, ASSET_ID)).toBe(
+      `sage:send?address=${XCH}&asset_id=${ASSET_ID}`,
+    );
   });
 
   it('returns null for an address the parser would reject', () => {

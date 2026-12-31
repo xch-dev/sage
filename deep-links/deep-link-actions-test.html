@@ -205,13 +205,6 @@
             <option value="sage://">sage://</option>
           </select>
         </div>
-        <div>
-          <label for="g-sep">Parameter separator</label>
-          <select id="g-sep">
-            <option value="&amp;">&amp; (desktop, iOS)</option>
-            <option value="%26">%26 (Android-safe)</option>
-          </select>
-        </div>
       </div>
     </section>
 
@@ -269,16 +262,15 @@ memos=test memo</textarea>
         offerUrl: $('g-offer-url').value.trim(),
         asset: $('g-asset').value.trim(),
         prefix: $('g-prefix').value,
-        sep: $('g-sep').value,
       });
 
       // Builds a link from ordered [key, value] pairs; values are always
-      // percent-encoded so only the chosen separator is structural.
+      // percent-encoded so only the separators are structural.
       function link(action, pairs, opts = {}) {
-        const { prefix, sep } = g();
+        const { prefix } = g();
         const query = pairs
           .map(([k, v]) => `${k}=${opts.raw ? v : encodeURIComponent(v)}`)
-          .join(opts.sep ?? sep);
+          .join('&');
         return `${opts.prefix ?? prefix}${action}${query ? '?' + query : ''}`;
       }
 
@@ -415,14 +407,10 @@ memos=test memo</textarea>
           ],
           [
             'Offer id with & (API injection)',
-            link(
-              'take_offer',
-              [
-                ['fee', '1'],
-                ['url', 'https://chia-offer.com/offers/abc&evil=1'],
-              ],
-              { sep: '&' },
-            ),
+            link('take_offer', [
+              ['fee', '1'],
+              ['url', 'https://chia-offer.com/offers/abc&evil=1'],
+            ]),
             ERR,
             'Invalid deep link',
           ],
@@ -483,16 +471,12 @@ memos=test memo</textarea>
           ],
           [
             'Memo containing &',
-            link(
-              'send',
-              [
-                ['address', v.address],
-                ['memos', 'salt & pepper'],
-              ],
-              { sep: '&' },
-            ),
+            link('send', [
+              ['address', v.address],
+              ['memos', 'salt & pepper'],
+            ]),
             OK,
-            'Memo "salt & pepper" (needs & separators)',
+            'Memo "salt & pepper"',
           ],
           [
             'Memo with + % and unicode',
@@ -648,10 +632,10 @@ memos=test memo</textarea>
             'Send XCH',
           ],
           [
-            'Mixed separators (& and %26)',
-            `${v.prefix}send?address=${v.address}&amount=1000%26fee=5`,
-            OK,
-            'Address only; amount is "1000&fee=5", invalid, dropped',
+            '%26 as separator',
+            `${v.prefix}send?address=${v.address}%26amount=1000`,
+            ERR,
+            'Invalid deep link',
           ],
           [
             'Unknown action',
