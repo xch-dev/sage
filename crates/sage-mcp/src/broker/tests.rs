@@ -12,8 +12,7 @@ use tokio::{sync::RwLock, time::timeout};
 
 use super::*;
 use crate::{
-    Agent, AgentEdit, AgentServerSettings, UpdatedAgent, agent, find_agent_tool, login, open_store,
-    two_wallets,
+    Agent, AgentEdit, UpdatedAgent, agent, find_agent_tool, login, open_store, two_wallets,
 };
 
 const ADDRESS: &str = "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem";
@@ -97,8 +96,10 @@ impl Fixture {
         let clock: Clock =
             Arc::new(move || unix_timestamp_ms() as u64 + skipped.load(Ordering::SeqCst));
         let gate = Gate::new(sage.clone());
+        let broker = AgentBroker::with_clock(gate, store, host.clone(), clock);
+        broker.open();
         Self {
-            broker: AgentBroker::with_clock(gate, store, host.clone(), clock),
+            broker,
             host,
             skipped_ms,
             sage,
@@ -182,14 +183,6 @@ impl Fixture {
 
     fn store(&self) -> &AgentStore {
         self.broker.store()
-    }
-
-    async fn set_server(&self, enabled: bool) {
-        let settings = AgentServerSettings {
-            enabled,
-            ..Default::default()
-        };
-        self.store().set_server_settings(settings).await.unwrap();
     }
 
     async fn set_agent(&self, capabilities: &[Capability], scope: WalletScope) {
@@ -519,6 +512,25 @@ async fn closing_ends_waiting_requests() {
 }
 
 #[tokio::test]
+async fn calls_follow_the_running_server_and_not_run_on_startup() {
+    let f = Fixture::new().await;
+    let settings = f.store().get_server_settings().await.unwrap();
+    assert!(!settings.run_on_startup);
+    let id = f.ask("send_xch", &send("1")).await;
+
+    f.store().set_run_on_startup(true).await.unwrap();
+    f.broker.shut();
+    assert!(f.waiting().await.is_empty());
+    let refused = f.call("send_xch", &send("2"), soon()).await;
+    assert_eq!(refused, Err(CloseReason::ServerOff.error()));
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+
+    f.broker.open();
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+    f.ask("send_xch", &send("2")).await;
+}
+
+#[tokio::test]
 async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     let f = Fixture::new().await;
     let id = f.ask("sign_message", &f.message("hi").await).await;
@@ -527,14 +539,48 @@ async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     f.broker.resolve(&id, approve()).unwrap();
     sleep(Duration::from_millis(50)).await;
     // Off and straight back on again.
-    f.set_server(false).await;
-    f.broker.close_all(CloseReason::ServerOff);
-    f.set_server(true).await;
+    f.broker.shut();
+    f.broker.open();
     drop(wallet);
 
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
     // It never ran, so asking again opens a new dialog.
     assert_ne!(f.ask("sign_message", &f.message("hi").await).await, id);
+}
+
+#[tokio::test]
+async fn a_send_nobody_approved_is_not_said_to_be_sent_when_stopping() {
+    let f = Fixture::new().await;
+    let id = f.ask("send_xch", &send("1")).await;
+    // As for one that arrives just as the server stops, too late to be closed.
+    f.broker.0.serving.store(false, Ordering::SeqCst);
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+}
+
+#[tokio::test]
+async fn stopping_answers_for_an_approved_call_that_is_still_running() {
+    let f = Fixture::new().await;
+    for (tool, arguments, decision, warns) in [
+        ("send_xch", send("1"), approve_fee("9000"), true),
+        ("sign_message", f.message("hi").await, approve(), false),
+    ] {
+        let id = f.ask(tool, &arguments).await;
+        let wallet = f.sage.write().await;
+        f.broker.resolve(&id, decision).unwrap();
+        let stop = async {
+            sleep(Duration::from_millis(50)).await;
+            f.broker.shut();
+        };
+        let told = async { tokio::join!(f.collect(&id), stop).0 };
+        let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+        let error = told.expect("it answers while the call runs").unwrap_err();
+        assert!(error.message.contains("stopped the agent server"));
+        assert_eq!(error.message.contains("get_transactions"), warns);
+
+        f.broker.open();
+        drop(wallet);
+        assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+    }
 }
 
 #[tokio::test]

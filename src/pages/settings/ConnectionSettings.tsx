@@ -1,5 +1,4 @@
 import { PasteInput } from '@/components/PasteInput';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import {
   Select,
@@ -21,11 +20,8 @@ import { TrashIcon } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { commands, RpcAccess, RpcStatus } from '../../bindings';
 import { AgentSettings } from './AgentSettings';
-import {
-  ServerStatusIndicator,
-  SettingItem,
-  SettingsSection,
-} from './SettingsSection';
+import { ServerControl, ServerPortSetting } from './ServerSettings';
+import { SettingItem, SettingsSection } from './SettingsSection';
 
 export function ConnectionSettings() {
   const isMobile = platform() === 'ios' || platform() === 'android';
@@ -166,21 +162,12 @@ export function RpcSettings() {
 
   return (
     <SettingsSection title={t`RPC Server`}>
-      <div className='p-3'>
-        <div className='flex items-center justify-between'>
-          <ServerStatusIndicator running={status.running} />
-          <Button
-            variant={status.running ? 'destructive' : 'default'}
-            size='sm'
-            onClick={status.running ? stop : start}
-          >
-            {status.running ? <Trans>Stop</Trans> : <Trans>Start</Trans>}
-          </Button>
-        </div>
-        {!status.running && status.error && (
-          <p className='mt-2 text-sm text-destructive'>{status.error}</p>
-        )}
-      </div>
+      <ServerControl
+        running={status.running}
+        error={status.error}
+        onStart={start}
+        onStop={stop}
+      />
 
       <SettingItem
         label={t`Run on startup`}
@@ -272,30 +259,12 @@ function RpcPortSetting() {
   const { addError } = useErrors();
 
   const [savedPort, setSavedPort] = useState<number | null>(null);
-  const [portText, setPortText] = useState('');
 
   useEffect(() => {
-    commands
-      .getRpcPort()
-      .then((port) => {
-        setSavedPort(port);
-        setPortText(port.toString());
-      })
-      .catch(addError);
+    commands.getRpcPort().then(setSavedPort).catch(addError);
   }, [addError]);
 
-  const port = Number(portText);
-  const invalid = !/^\d+$/.test(portText) || port < 1 || port > 65535;
-
-  const save = () => {
-    if (invalid) {
-      // An invalid port isn't saved, so the field goes back to the saved one.
-      if (savedPort !== null) setPortText(savedPort.toString());
-      return;
-    }
-
-    if (port === savedPort) return;
-
+  const save = (port: number) => {
     commands
       .setRpcPort(port)
       .then(() => setSavedPort(port))
@@ -303,27 +272,12 @@ function RpcPortSetting() {
   };
 
   return (
-    <SettingItem
-      label={t`Port`}
+    <ServerPortSetting
       description={t`The port the RPC server listens on. A change applies the next time the server starts.`}
-      control={
-        <Input
-          type='number'
-          className='w-[120px]'
-          min={1}
-          max={65535}
-          value={portText}
-          disabled={savedPort === null}
-          onChange={(event) => setPortText(event.target.value)}
-          onBlur={save}
-        />
-      }
-    >
-      {invalid && portText !== '' && (
-        <p className='mt-2 text-sm text-destructive'>
-          <Trans>The port must be between 1 and 65535</Trans>
-        </p>
-      )}
-    </SettingItem>
+      savedPort={savedPort}
+      min={1}
+      invalidMessage={t`The port must be between 1 and 65535`}
+      onSave={save}
+    />
   );
 }

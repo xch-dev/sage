@@ -131,7 +131,13 @@ function appsCommand(cmd: string, args: Record<string, unknown>): unknown {
       return false;
     // The agent server binds a real port, so Settings shows it as stopped with no agents.
     case 'agents_get_server_status':
-      return { running: false, enabled: false, port: 9258, startError: null };
+      return {
+        runningPort: null,
+        runOnStartup: false,
+        port: 9258,
+        error: null,
+        available: true,
+      };
     case 'agents_list_approvals':
       agentRequests = agentRequests.filter(
         (request) => request.expiresAtMs > Date.now(),

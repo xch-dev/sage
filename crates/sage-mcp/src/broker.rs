@@ -57,7 +57,7 @@ pub trait ApprovalHost: Send + Sync {
 }
 
 /// Holds agents' requests while the user decides, runs the approved ones, and keeps their results.
-/// It belongs to the app rather than to a server, so changing the port loses nothing.
+/// It belongs to the app rather than to a server, so finished results outlive a restart.
 #[derive(Clone)]
 pub struct AgentBroker(Arc<Inner>);
 
@@ -66,6 +66,8 @@ struct Inner {
     store: AgentStore,
     host: Arc<dyn ApprovalHost>,
     clock: Clock,
+    /// Whether the server is running. No call is let in while it isn't.
+    serving: Arc<AtomicBool>,
     requests: Mutex<Requests>,
 }
 
@@ -372,6 +374,7 @@ impl AgentBroker {
             store,
             host,
             clock,
+            serving: Arc::default(),
             requests: Mutex::default(),
         }))
     }
@@ -385,10 +388,15 @@ impl AgentBroker {
     }
 
     pub(crate) fn source(&self, token_hash: &str) -> Arc<dyn CallerSource> {
-        Arc::new(AgentCallerSource::new(
+        Arc::new(self.caller(token_hash))
+    }
+
+    fn caller(&self, token_hash: &str) -> AgentCallerSource {
+        AgentCallerSource::new(
             self.0.store.clone(),
+            self.0.serving.clone(),
             token_hash.to_string(),
-        ))
+        )
     }
 
     fn requests(&self) -> MutexGuard<'_, Requests> {
@@ -467,7 +475,7 @@ impl AgentBroker {
 
     /// The agent's own record, if it may do anything now.
     pub(crate) async fn agent(&self, agent: &AgentRef) -> Result<Agent, ToolError> {
-        let source = AgentCallerSource::new(self.0.store.clone(), agent.token_hash.clone());
+        let source = self.caller(&agent.token_hash);
         source.agent().await.map_err(|err| refused(&err.into()))
     }
 
@@ -787,6 +795,15 @@ impl AgentBroker {
                 if record.is_finished() {
                     break;
                 }
+                // Answered now, since the connection is about to close. An approved one may still finish.
+                if !self.0.serving.load(Ordering::SeqCst) {
+                    let mut error = CloseReason::ServerOff.error();
+                    let approved = matches!(record.progress, Progress::Running { .. });
+                    if approved && sends(record.identity.tool) {
+                        error.add(MAY_HAVE_BEEN_SENT);
+                    }
+                    return Err(error);
+                }
                 if timed_out {
                     return Ok(CallOutcome::Waiting {
                         request_id: id.to_string(),
@@ -944,7 +961,7 @@ impl AgentBroker {
                 let add = add.clone();
                 // It never counts as having run, so asking for the same again opens a new dialog.
                 self.supervise(id.clone(), false, async move {
-                    let source = AgentCallerSource::new(broker.0.store.clone(), token_hash.clone());
+                    let source = broker.caller(&token_hash);
                     let outcome = broker
                         .grant(&source, &token_hash, &add, wallet, &cancelled)
                         .await;
@@ -999,9 +1016,15 @@ impl AgentBroker {
         self.close(reason, |record| record.agent_id == agent_id);
     }
 
-    /// Ends everything all agents are waiting for.
-    pub fn close_all(&self, reason: CloseReason) {
-        self.close(reason, |_| true);
+    /// Lets agents make calls, once a server is listening for them.
+    pub(crate) fn open(&self) {
+        self.0.serving.store(true, Ordering::SeqCst);
+    }
+
+    /// Refuses new calls until a server starts again, and ends everything agents are waiting for.
+    pub(crate) fn shut(&self) {
+        self.0.serving.store(false, Ordering::SeqCst);
+        self.close(CloseReason::ServerOff, |_| true);
     }
 
     fn close(&self, reason: CloseReason, matches: impl Fn(&Record) -> bool) {
@@ -1016,6 +1039,7 @@ impl AgentBroker {
                 Progress::Running { cancelled, closed } => {
                     cancelled.store(true, Ordering::SeqCst);
                     *closed = Some(reason);
+                    record.changed.send_replace(());
                 }
                 Progress::Finished { outcome, .. } => {
                     if reason == CloseReason::Revoked {

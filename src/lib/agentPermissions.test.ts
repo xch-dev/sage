@@ -13,11 +13,8 @@ import {
   hasSelectableWallet,
   hasUnsavedAgentChanges,
   initialAgentCapabilities,
-  isAgentStoreUnavailable,
-  isValidAgentPort,
   mcpClientSnippets,
   replaceGroupCapabilities,
-  shouldReportAgentLoadError,
   toEditorDefinitions,
 } from './agentPermissions';
 
@@ -227,20 +224,6 @@ describe('hasUnsavedAgentChanges', () => {
   });
 });
 
-describe('isValidAgentPort', () => {
-  it('accepts ports from 1024 to 65535', () => {
-    expect(isValidAgentPort('1024')).toBe(true);
-    expect(isValidAgentPort('9258')).toBe(true);
-    expect(isValidAgentPort('65535')).toBe(true);
-  });
-
-  it('rejects privileged, out of range and non-numeric ports', () => {
-    for (const value of ['', '0', '1023', '65536', '12a', '-1', '9258.5']) {
-      expect(isValidAgentPort(value), value).toBe(false);
-    }
-  });
-});
-
 describe('mcpClientSnippets', () => {
   const token = `sage_agent_${'ab'.repeat(32)}`;
 
@@ -279,34 +262,5 @@ describe('mcpClientSnippets', () => {
         },
       },
     });
-  });
-});
-
-describe('shouldReportAgentLoadError', () => {
-  it('stays quiet while the status explains the failure', () => {
-    expect(shouldReportAgentLoadError({ startError: 'db locked' })).toBe(false);
-  });
-
-  it('reports failures otherwise', () => {
-    expect(shouldReportAgentLoadError({ startError: null })).toBe(true);
-    expect(shouldReportAgentLoadError(null)).toBe(true);
-  });
-});
-
-describe('isAgentStoreUnavailable', () => {
-  it('is true for a start error while disabled', () => {
-    expect(
-      isAgentStoreUnavailable({ enabled: false, startError: 'disk full' }),
-    ).toBe(true);
-  });
-
-  it('is false otherwise', () => {
-    expect(
-      isAgentStoreUnavailable({ enabled: true, startError: 'address in use' }),
-    ).toBe(false);
-    expect(isAgentStoreUnavailable({ enabled: false, startError: null })).toBe(
-      false,
-    );
-    expect(isAgentStoreUnavailable(null)).toBe(false);
   });
 });

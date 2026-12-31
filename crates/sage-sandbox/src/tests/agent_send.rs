@@ -7,8 +7,7 @@ use sage::Sage;
 use sage_api::GetSyncStatus;
 use sage_auth::{Capability, Gate, WalletScope};
 use sage_mcp::{
-    Agent, AgentBroker, AgentServerSettings, AgentStore, AgentToken, ApprovalHost, Decision,
-    start_agent_server,
+    Agent, AgentBroker, AgentStore, AgentToken, ApprovalHost, Decision, start_agent_server,
 };
 use sage_wallet_methods::{WalletApprovalResponse, WalletSendXchApprovalResponse};
 use tokio::sync::RwLock;
@@ -98,11 +97,6 @@ async fn an_approved_send_happens_once() -> Result<()> {
     let bob_gate = Gate::new(bob.sage.clone());
 
     let store = AgentStore::open(dir.path()).await?;
-    let enabled = AgentServerSettings {
-        enabled: true,
-        ..Default::default()
-    };
-    store.set_server_settings(enabled).await?;
     let agent = Agent {
         id: "agent".to_string(),
         name: "Agent".to_string(),

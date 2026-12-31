@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, time::Duration};
 use reqwest::{Client, Response};
 use sage_auth::{Capability, Policy, WalletScope};
 use sage_mcp::{
-    Agent, AgentBroker, AgentEdit, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
-    ApprovalHost, Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
+    Agent, AgentBroker, AgentEdit, AgentServerHandle, AgentStore, AgentToken, ApprovalHost,
+    Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
 };
 use tokio::{task::JoinHandle, time::timeout};
 
@@ -146,11 +146,6 @@ impl Both {
     async fn new() -> Self {
         let bridge = Bridge::new(&[]).await;
         let store = AgentStore::open(bridge.dir.path()).await.unwrap();
-        let settings = AgentServerSettings {
-            enabled: true,
-            ..Default::default()
-        };
-        store.set_server_settings(settings).await.unwrap();
         let agent = Agent {
             id: "agent".to_string(),
             name: "Agent".to_string(),
@@ -435,30 +430,26 @@ async fn holding_everything_does_not_skip_the_user() {
 }
 
 #[tokio::test]
-async fn a_request_survives_a_port_change() {
+async fn stopping_the_server_ends_a_waiting_request() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
     both.grant("wallet.signMessage", None).await;
     let params = json!({ "message": "hi", "publicKey": both.bridge.public_key().await });
     let (call, pending) = both.ask("wallet.signMessage", &params).await;
 
+    both.server.stop().await;
+    let told = call.await.unwrap().unwrap_err();
+    assert_eq!(told.0, "unauthorized");
+    assert!(told.1.contains("stopped the agent server"), "{}", told.1);
+    assert!(both.broker.pending().await.unwrap().is_empty());
+
+    // Starting again doesn't bring it back.
     let server = start_agent_server(both.broker.clone(), "1".to_string(), 0);
     let server = server.await.unwrap();
-    call.abort();
-    both.server.stop().await;
-
-    let approve = Decision::Approve {
-        response: None,
-        handle_change_acknowledged: false,
-    };
-    both.broker.resolve(&pending.id, approve).unwrap();
     let mcp = Mcp::connect(server.port(), &both.token).await;
     let id = json!({ "requestId": pending.id });
-    assert!(
-        mcp.call("get_request_result", &id)
-            .await
-            .unwrap()
-            .is_string()
-    );
+    let ended = mcp.call("get_request_result", &id).await.unwrap_err();
+    assert_eq!(ended.0, "unauthorized");
+    assert!(ended.1.contains("stopped the agent server"), "{}", ended.1);
     server.stop().await;
 }

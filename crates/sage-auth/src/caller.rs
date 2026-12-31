@@ -77,6 +77,8 @@ pub enum CallerLookupError {
     Revoked,
     #[error("the user has paused this caller")]
     Paused,
+    #[error("the user stopped the agent server")]
+    ServerStopped,
     #[error("caller is unavailable: {0}")]
     Unavailable(String),
 }

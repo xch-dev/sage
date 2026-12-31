@@ -158,15 +158,8 @@ export function hasUnsavedAgentChanges(
 }
 
 export const DEFAULT_AGENT_PORT = 9258;
-export const MIN_AGENT_PORT = 1024;
-export const MAX_AGENT_PORT = 65535;
-
 // Ports below 1024 need elevated privileges on most systems, so they're not offered.
-export function isValidAgentPort(value: string): boolean {
-  if (!/^\d+$/.test(value)) return false;
-  const port = Number(value);
-  return port >= MIN_AGENT_PORT && port <= MAX_AGENT_PORT;
-}
+export const MIN_AGENT_PORT = 1024;
 
 /** Where Codex looks for the token, since it can't be passed to its setup command. */
 export const AGENT_TOKEN_VARIABLE = 'SAGE_AGENT_TOKEN';
@@ -207,18 +200,4 @@ export function mcpClientSnippets(
       2,
     ),
   };
-}
-
-// A failed agent load is only worth a toast when the server isn't already showing why it failed.
-export function shouldReportAgentLoadError(
-  status: { startError: string | null } | null,
-): boolean {
-  return !status?.startError;
-}
-
-// The server only reports a start error while disabled when the agents database couldn't be opened.
-export function isAgentStoreUnavailable(
-  status: { enabled: boolean; startError: string | null } | null,
-): boolean {
-  return !!status?.startError && !status.enabled;
 }

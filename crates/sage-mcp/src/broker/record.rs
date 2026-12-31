@@ -57,7 +57,7 @@ impl CloseReason {
             Self::TokenRotated => ("unauthorized", "this agent's token has been replaced"),
             Self::Revoked => ("unauthorized", "access has been revoked"),
             Self::Paused => ("agent_paused", "the user has paused this agent"),
-            Self::ServerOff => ("unauthorized", "the user turned agent access off"),
+            Self::ServerOff => ("unauthorized", "the user stopped the agent server"),
         };
         ToolError::new(code, message)
     }

@@ -19,6 +19,7 @@ const commands = vi.hoisted(() => ({
   getRpcPort: vi.fn(),
   getRpcAccess: vi.fn(),
   setRpcAccess: vi.fn(),
+  setRpcPort: vi.fn(),
   startRpcServer: vi.fn(),
   stopRpcServer: vi.fn(),
 }));
@@ -176,6 +177,29 @@ describe('RpcSettings', () => {
     expect(promptIfEnabled).toHaveBeenCalled();
     expect(commands.setRpcAccess).not.toHaveBeenCalled();
     expect(select.textContent).toBe('Full access');
+  });
+
+  it('saves a valid port when leaving the field', async () => {
+    commands.setRpcPort.mockResolvedValue(null);
+    renderWith({ running: true, error: null });
+    const port = await screen.findByRole<HTMLInputElement>('spinbutton', {
+      name: 'Port',
+    });
+    await waitFor(() => expect(port.value).toBe('9257'));
+
+    fireEvent.change(port, { target: { value: '65536' } });
+    expect(
+      screen.getByText('The port must be between 1 and 65535'),
+    ).toBeDefined();
+    fireEvent.blur(port);
+    expect(port.value).toBe('9257');
+    fireEvent.blur(port);
+    expect(commands.setRpcPort).not.toHaveBeenCalled();
+
+    fireEvent.change(port, { target: { value: '80' } });
+    fireEvent.blur(port);
+    expect(commands.setRpcPort).toHaveBeenCalledExactlyOnceWith(80);
+    expect(port.value).toBe('80');
   });
 
   it('hides an old error while the server is running', async () => {

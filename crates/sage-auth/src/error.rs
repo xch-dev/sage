@@ -20,6 +20,8 @@ pub enum Refusal {
     CallerRevoked,
     #[error("the user has paused this agent")]
     CallerPaused,
+    #[error("the user stopped the agent server")]
+    ServerStopped,
     #[error("permissions could not be checked: {0}")]
     CallerUnavailable(String),
     #[error("no wallet is open on this network")]
@@ -43,7 +45,7 @@ impl Refusal {
     pub fn code(&self) -> &'static str {
         match self {
             Self::PermissionDenied { .. } => "permission_denied",
-            Self::CallerRevoked => "unauthorized",
+            Self::CallerRevoked | Self::ServerStopped => "unauthorized",
             Self::CallerPaused => "agent_paused",
             Self::CallerUnavailable(_) => "unavailable",
             Self::NoWallet => "no_wallet",
@@ -62,6 +64,7 @@ impl From<CallerLookupError> for Refusal {
         match error {
             CallerLookupError::Revoked => Self::CallerRevoked,
             CallerLookupError::Paused => Self::CallerPaused,
+            CallerLookupError::ServerStopped => Self::ServerStopped,
             CallerLookupError::Unavailable(reason) => Self::CallerUnavailable(reason),
         }
     }

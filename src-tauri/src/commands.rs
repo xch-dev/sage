@@ -64,7 +64,7 @@ pub async fn initialize(
     }
 
     #[cfg(not(mobile))]
-    crate::agents::start_agent_server_if_enabled(app_handle.clone()).await;
+    crate::agents::start_agent_server_on_startup(app_handle.clone()).await;
 
     Ok(())
 }

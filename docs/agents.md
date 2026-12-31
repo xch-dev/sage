@@ -4,11 +4,13 @@ Sage can let AI agents, such as Claude Code, use your wallet over the [Model Con
 
 Each agent gets its own token. A token only grants the capabilities and wallets you chose for that agent, and you can edit, rotate or revoke it at any time.
 
-## Enable the server
+## Start the server
 
 1. Open **Settings → Connected Apps**, and find the **Agents** section.
-2. Turn on the agent server. It listens on `127.0.0.1` only, over plain HTTP, on port 9258 by default. The port can be changed (1024 to 65535).
-3. The server is off by default and stays off until you enable it.
+2. Click **Start**. The server listens on `127.0.0.1` only, over plain HTTP, and runs until you click **Stop** or close Sage.
+3. To have it start every time Sage opens, turn on **Run on startup**. This is off by default. Changing it doesn't start or stop the server.
+
+The port is 9258 by default, and can be changed (1024 to 65535). A new port applies the next time the server starts. Change it in each agent's client then too, because clients keep using the old one.
 
 ## Add an agent
 
@@ -85,7 +87,7 @@ When an agent wants to send, sign, make an offer or get more permissions, Sage s
 - **Reject**, or Escape, refuses it.
 - **Reject and pause agent** also refuses everything else the agent is asking for, and stops it until you click **Resume** in the Agents section.
 
-A request waits for 3 minutes. An agent can have 3 waiting at once, and Sage shows them one at a time. Switching wallet or network, rotating the token, or turning the server off ends them.
+A request waits for 3 minutes. An agent can have 3 waiting at once, and Sage shows them one at a time. Switching wallet or network, rotating the token, or stopping the server ends them.
 
 MCP clients give up on a slow call, so after 45 seconds the agent gets a `requestId` instead of a result, and collects the result with `get_request_result`. Sage keeps the result of a call that ran for 10 minutes.
 
@@ -117,7 +119,7 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 **An agent that can run commands as your OS user can do anything you can.** That includes reading Sage's RPC certificate while the RPC server is enabled, which bypasses agent permissions and approvals. The certificate gives the access chosen under **RPC Server → Access**. With full access, which is the default, the agent can send without asking you. Limiting it doesn't stop software running as your user, which can change Sage's settings files.
 
 - Run such agents sandboxed, or as a different OS user.
-- Keep Sage and its agent server running while your agents are. An agent's client doesn't check who answers on Sage's port, so while the server is off, another program on your computer could listen there and receive the token. If that may have happened, or Sage says another program is using the port, rotate your tokens.
+- Keep Sage and its agent server running while your agents are. An agent's client doesn't check who answers on Sage's port, so while the server is stopped, or after you change its port, another program on your computer could listen on the port they use and receive the token. If that may have happened, or Sage says another program is using the port, rotate your tokens.
 - Keep the RPC server off while using agents. The Agents settings show a warning whenever the RPC server is running.
 - Add one agent for each client. Clients that share a token share its requests, results and limits.
 - Treat tokens like passwords. Rotate one that may have leaked, and revoke any agent you no longer use.

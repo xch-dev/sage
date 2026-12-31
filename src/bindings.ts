@@ -577,8 +577,23 @@ async appsSetAutoUpdateEnabled(enabled: boolean) : Promise<boolean> {
 async agentsGetServerStatus() : Promise<AgentServerStatus> {
     return await TAURI_INVOKE("agents_get_server_status");
 },
-async agentsSetServerSettings(enabled: boolean, port: number) : Promise<AgentServerStatus> {
-    return await TAURI_INVOKE("agents_set_server_settings", { enabled, port });
+/**
+ * Starts the server until it's stopped or Sage closes.
+ */
+async agentsStartServer() : Promise<null> {
+    return await TAURI_INVOKE("agents_start_server");
+},
+async agentsStopServer() : Promise<null> {
+    return await TAURI_INVOKE("agents_stop_server");
+},
+async agentsSetRunOnStartup(runOnStartup: boolean) : Promise<null> {
+    return await TAURI_INVOKE("agents_set_run_on_startup", { runOnStartup });
+},
+/**
+ * Saves the port for the next time the server starts.
+ */
+async agentsSetServerPort(port: number) : Promise<null> {
+    return await TAURI_INVOKE("agents_set_server_port", { port });
 },
 async agentsListAgents() : Promise<Agent[]> {
     return await TAURI_INVOKE("agents_list_agents");
@@ -798,11 +813,23 @@ grantedByDefault: boolean }
  */
 export type AgentEdit = { name: string; capabilities: Capability[]; walletScope: WalletScope; canRequestPermissions: boolean }
 export type AgentGrantBody = { kind: "permissionGrants"; capabilities: AgentCapabilityView[] }
-export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
+export type AgentServerStatus = { 
 /**
- * Why the server failed to start with Sage, while it is still stopped.
+ * The port the server is listening on, while it runs.
  */
-startError: string | null }
+runningPort: number | null; runOnStartup: boolean; 
+/**
+ * The saved port, which the server uses the next time it starts.
+ */
+port: number; 
+/**
+ * Why the server last failed to start, or can't.
+ */
+error: string | null; 
+/**
+ * Whether the agents database is open. Nothing here works without it.
+ */
+available: boolean }
 export type Amount = string | number
 export type AppLaunchGateResult = { allowed: boolean; kind: string; capability: SandboxCapability | null; message: string | null }
 export type AppModalPresentation = { visibleOverAppIds: string[]; visibleOverLaunchpad: boolean; priority: number }
