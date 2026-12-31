@@ -11,7 +11,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RpcStatus } from '../../bindings';
-import { RpcSettings } from './ConnectionSettings';
+import { RpcSettings, WalletConnectSettings } from './ConnectionSettings';
 
 const commands = vi.hoisted(() => ({
   getRpcStatus: vi.fn(),
@@ -24,6 +24,8 @@ const commands = vi.hoisted(() => ({
 }));
 
 const addError = vi.hoisted(() => vi.fn());
+const pair = vi.hoisted(() => vi.fn());
+const openInAppDeepLink = vi.hoisted(() => vi.fn());
 const promptIfEnabled = vi.hoisted(() => vi.fn());
 
 vi.mock('../../bindings', () => ({
@@ -35,8 +37,22 @@ vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError }),
 }));
 
+vi.mock('@/hooks/useWalletConnect', () => ({
+  useWalletConnect: () => ({ pair, sessions: [], connecting: false }),
+}));
+
+vi.mock('@/hooks/useDeepLink', () => ({ openInAppDeepLink }));
+
+vi.mock('@/hooks/useScannerOrClipboard', () => ({
+  useScannerOrClipboard: () => ({}),
+}));
+
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled }),
+}));
+
+vi.mock('@tauri-apps/plugin-os', () => ({
+  platform: () => 'macos',
 }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -69,6 +85,37 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
+});
+
+describe('WalletConnectSettings', () => {
+  function connect(text: string) {
+    render(
+      <I18nProvider i18n={i18n}>
+        <WalletConnectSettings />
+      </I18nProvider>,
+    );
+    fireEvent.change(screen.getByPlaceholderText('WalletConnect URI'), {
+      target: { value: text },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  }
+
+  it('pairs with a plain wc: URI', () => {
+    openInAppDeepLink.mockReturnValue(false);
+    connect('wc:abc');
+    expect(pair).toHaveBeenCalledExactlyOnceWith('wc:abc');
+  });
+
+  it('hands a typed sage: link to the link handler', () => {
+    openInAppDeepLink.mockReturnValue(true);
+    connect('sage:connect?uri=x');
+    expect(openInAppDeepLink).toHaveBeenCalledWith('sage:connect?uri=x');
+    expect(screen.getByPlaceholderText('WalletConnect URI')).toHaveProperty(
+      'value',
+      '',
+    );
+    expect(pair).not.toHaveBeenCalled();
+  });
 });
 
 describe('RpcSettings', () => {

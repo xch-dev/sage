@@ -5,6 +5,7 @@ import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactNode } from 'react';
+import { bech32m } from 'bech32';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -164,5 +165,43 @@ describe('the Submit to Splash actions', () => {
 
     expect(action()).toBeNull();
     expect(screen.getByRole('dialog').textContent).toBe('abc');
+  });
+});
+
+describe('the Copy Sage link action', () => {
+  const show = (offer: string) =>
+    render(
+      wrap(
+        <OfferRowCard
+          record={{ ...record('active'), offer }}
+          refresh={vi.fn()}
+          onSubmitToSplash={onSubmitToSplash}
+        />,
+      ),
+    );
+  const copy = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: /Copy Sage link/ });
+  const encode = (prefix: string, bytes: number) =>
+    bech32m.encode(
+      prefix,
+      bech32m.toWords(new Uint8Array(bytes)),
+      Number.MAX_SAFE_INTEGER,
+    );
+
+  it.each(['offer', 'partial'])('is available for %s strings', (prefix) => {
+    show(encode(prefix, 40));
+    expect(copy().disabled).toBe(false);
+  });
+
+  it('says when the offer is too large', () => {
+    show(encode('offer', 10_000));
+    expect(copy().disabled).toBe(true);
+    screen.getByText('Too large for a link');
+  });
+
+  it('gives no size as the reason when the offer string is unknown', () => {
+    show('');
+    expect(copy().disabled).toBe(true);
+    expect(screen.queryByText('Too large for a link')).toBeNull();
   });
 });
