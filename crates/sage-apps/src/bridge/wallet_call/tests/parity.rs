@@ -437,8 +437,10 @@ async fn stopping_the_server_ends_a_waiting_request() {
     let params = json!({ "message": "hi", "publicKey": both.bridge.public_key().await });
     let (call, pending) = both.ask("wallet.signMessage", &params).await;
 
-    call.abort();
     both.server.stop().await;
+    let told = call.await.unwrap().unwrap_err();
+    assert_eq!(told.0, "unauthorized");
+    assert!(told.1.contains("stopped the agent server"), "{}", told.1);
     assert!(both.broker.pending().await.unwrap().is_empty());
 
     // Starting again doesn't bring it back.

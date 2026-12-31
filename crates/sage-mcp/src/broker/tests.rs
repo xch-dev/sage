@@ -523,6 +523,7 @@ async fn calls_follow_the_running_server_and_not_run_on_startup() {
     assert!(f.waiting().await.is_empty());
     let refused = f.call("send_xch", &send("2"), soon()).await;
     assert_eq!(refused.unwrap_err().code, "unauthorized");
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
 
     f.broker.open();
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));

@@ -12,13 +12,14 @@ use axum::{
     body::Body,
     extract::{Request, State},
     http::{
-        HeaderMap, HeaderValue, StatusCode,
+        HeaderMap, HeaderValue, Method, StatusCode,
         header::{AUTHORIZATION, WWW_AUTHENTICATE},
         request::Parts,
     },
     middleware::{self, Next},
     response::Response,
 };
+use futures::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -40,7 +41,7 @@ use rmcp::{
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::{Semaphore, oneshot},
+    sync::{Semaphore, mpsc, oneshot},
     task::{JoinHandle, JoinSet},
     time::{Instant, sleep, timeout},
 };
@@ -61,6 +62,8 @@ const INSTRUCTIONS: &str = "Tools act on the wallet that is currently open in Sa
 /// How long a call is held. Clients give up after 60 seconds without an answer.
 const MAX_WAIT: Duration = Duration::from_secs(45);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long stopping waits for agents to hear why their calls ended.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 const LAST_USED_RESOLUTION_MS: i64 = 60_000;
 
 #[derive(Debug, Clone)]
@@ -107,7 +110,13 @@ impl AgentServerHandle {
 #[cfg(test)]
 fn agent_router(broker: AgentBroker, version: String) -> Router {
     broker.open();
-    build_router(broker, version, StreamableHttpServerConfig::default())
+    let (answering, _) = mpsc::channel(1);
+    build_router(
+        broker,
+        version,
+        StreamableHttpServerConfig::default(),
+        answering.downgrade(),
+    )
 }
 
 /// How much of the server one program on this computer can tie up.
@@ -145,11 +154,16 @@ async fn start_limited_server(
 
     let config = StreamableHttpServerConfig::default();
     let cancel = config.cancellation_token.clone();
-    let router = build_router(broker.clone(), version, config);
-    let (shutdown, shutdown_rx) = oneshot::channel::<()>();
-    let task = tokio::spawn(serve(listener, router, limits, shutdown_rx, move || {
+    // Closes once every answer in progress has been sent.
+    let (answering, mut answered) = mpsc::channel::<()>(1);
+    let router = build_router(broker.clone(), version, config, answering.downgrade());
+    let on_shutdown = async move {
+        drop(answering);
+        let _ = timeout(ANSWER_TIMEOUT, answered.recv()).await;
         cancel.cancel();
-    }));
+    };
+    let (shutdown, shutdown_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(serve(listener, router, limits, shutdown_rx, on_shutdown));
 
     Ok(AgentServerHandle {
         broker,
@@ -177,7 +191,7 @@ async fn serve(
     router: Router,
     limits: ConnectionLimits,
     mut shutdown: oneshot::Receiver<()>,
-    on_shutdown: impl FnOnce(),
+    on_shutdown: impl Future<Output = ()>,
 ) {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
@@ -215,7 +229,7 @@ async fn serve(
     }
 
     drop(listener);
-    on_shutdown();
+    on_shutdown.await;
     graceful.shutdown().await;
 }
 
@@ -223,11 +237,13 @@ fn build_router(
     broker: AgentBroker,
     version: String,
     config: StreamableHttpServerConfig,
+    answering: mpsc::WeakSender<()>,
 ) -> Router {
     let db = broker.store().clone();
     let services = AgentServices {
         handler: AgentMcpHandler { broker, version },
         config,
+        answering,
         services: Arc::default(),
     };
 
@@ -245,6 +261,7 @@ type AgentService = StreamableHttpService<AgentMcpHandler, LocalSessionManager>;
 struct AgentServices {
     handler: AgentMcpHandler,
     config: StreamableHttpServerConfig,
+    answering: mpsc::WeakSender<()>,
     services: Arc<Mutex<HashMap<String, AgentService>>>,
 }
 
@@ -268,8 +285,16 @@ async fn serve_agent(
     Extension(authenticated): Extension<AuthenticatedAgent>,
     request: Request,
 ) -> Response {
+    // Not a GET, whose stream stays open until the server stops.
+    let answering = (request.method() == Method::POST)
+        .then(|| services.answering.upgrade())
+        .flatten();
     let service = services.for_agent(&authenticated.agent.id);
-    service.handle(request).await.map(Body::new)
+    let (parts, body) = service.handle(request).await.into_parts();
+    let body = Body::new(body).into_data_stream().inspect(move |_| {
+        let _ = &answering;
+    });
+    Response::from_parts(parts, Body::from_stream(body))
 }
 
 async fn authenticate(State(db): State<AgentStore>, mut request: Request, next: Next) -> Response {
@@ -509,7 +534,6 @@ mod tests {
             header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST},
         },
     };
-    use futures::StreamExt;
     use sage::Sage;
     use sage_api::Logout;
     use sage_auth::{Capability, Gate, WalletScope};

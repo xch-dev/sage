@@ -825,6 +825,10 @@ impl AgentBroker {
         };
 
         let withheld = match caller {
+            // A stopped server lets nobody in, which isn't the same as revoking this agent.
+            Err(_) if !self.0.serving.load(Ordering::SeqCst) => {
+                Some(CloseReason::ServerOff.error())
+            }
             Err(err) => Some(refused(&err.into())),
             Ok(caller)
                 if *ran
