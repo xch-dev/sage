@@ -560,6 +560,18 @@ describe('AgentSettings', () => {
     expect(screen.queryByText('Use the config file instead')).toBeNull();
   });
 
+  it('names the other config folder only on Windows', async () => {
+    const other = /%APPDATA%/;
+    await showDesktopSetup();
+    await screen.findByRole('button', { name: 'Save extension' });
+    expect(screen.queryByText(other)).toBeNull();
+    cleanup();
+
+    platform.mockReturnValue('windows');
+    await showDesktopSetup();
+    expect(await screen.findByText(other)).toBeDefined();
+  });
+
   it('says why Claude Desktop cannot start Sage', async () => {
     commands.agentsGetLauncherCommand.mockRejectedValue({
       kind: 'internal',

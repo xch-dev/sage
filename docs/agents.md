@@ -53,8 +53,8 @@ Other MCP clients (JSON config):
 
 Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. On macOS and Windows, install Sage's extension:
 
-1. Click **Save extension**.
-2. In Claude Desktop, open **Settings → Desktop app → Manage** (next to **Extensions**) **→ Advanced settings → Install extension**, and choose the `Sage.mcpb` file. On a Mac, you can open the file instead.
+1. In the setup that Sage shows with the agent's token, open the **Claude Desktop** tab and click **Save extension**.
+2. In Claude Desktop, open **Settings → Desktop app** and click **Manage** next to **Extensions**. Then open **Advanced settings**, click **Install extension** and choose the `Sage.mcpb` file. On a Mac, you can open the file instead.
 3. Install the extension, and paste the agent's token when Claude Desktop asks for it.
 
 Claude Desktop warns that the extension gets access to everything on your computer, because an extension is a program that runs outside its control. Sage's extension only starts the Sage you already have, and the agent can do only what you allow in Sage.

@@ -272,21 +272,28 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
   return (
     <div className='space-y-3'>
       {replaced && (
-        <p className='text-sm'>
-          <Trans>
-            If Claude Desktop already has the Sage extension, open Settings →
-            Plugins → Sage there and replace its token with the one below. If
-            you used the config file, replace the sage entry in it instead. If
-            you moved Sage, uninstall the old extension there, and then install
-            it again:
-          </Trans>
-        </p>
+        <>
+          <p className='text-sm'>
+            <Trans>
+              If Claude Desktop already has the Sage extension, open Settings →
+              Plugins → Sage there and replace its token with the one below. If
+              you used the config file, replace the sage entry in it instead.
+            </Trans>
+          </p>
+          <p className='text-sm'>
+            <Trans>
+              If you moved Sage, uninstall the old extension in Claude Desktop
+              first. If you moved Sage or haven&apos;t installed the extension
+              yet, follow these steps:
+            </Trans>
+          </p>
+        </>
       )}
       <p className='text-sm'>
         <Trans>
-          Save the extension. In Claude Desktop, open Settings → Desktop app →
-          Manage. Next to Extensions, open Advanced settings, click Install
-          extension and choose the file. On a Mac, you can open the file
+          Save the extension. In Claude Desktop, open Settings → Desktop app and
+          click Manage next to Extensions. Then open Advanced settings, click
+          Install extension and choose the file. On a Mac, you can open the file
           instead. Claude Desktop asks for a token. Paste the one below before
           you close this.
         </Trans>
