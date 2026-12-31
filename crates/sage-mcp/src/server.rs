@@ -50,8 +50,8 @@ use tracing::{debug, error, warn};
 
 use crate::{
     Agent, AgentBroker, AgentRef, AgentStore, AgentToken, AgentTool, CallOutcome, LauncherEndpoint,
-    LauncherListener, ToolError, ToolKind, agent_tools, find_agent_tool, no_sockets_here,
-    permissions_json, serve_launchers, unix_timestamp_ms,
+    LauncherListener, ToolError, ToolKind, agent_tools, find_agent_tool, permissions_json,
+    serve_launchers, unix_timestamp_ms,
 };
 
 const INSTRUCTIONS: &str = "Tools act on the wallet that is currently open in Sage. \
@@ -147,7 +147,7 @@ pub(crate) struct ConnectionLimits {
     pub(crate) connections: usize,
 }
 
-const CONNECTION_LIMITS: ConnectionLimits = ConnectionLimits {
+pub(crate) const CONNECTION_LIMITS: ConnectionLimits = ConnectionLimits {
     header_timeout: Duration::from_secs(30),
     connections: 256,
 };
@@ -209,19 +209,13 @@ async fn start_limited_server(
 
 fn bind_launchers(root: &Path) -> anyhow::Result<Option<LauncherListener>> {
     let endpoint = LauncherEndpoint::new(root);
-    if !endpoint.is_supported() {
-        // Agents that connect over HTTP still work, and the launcher says why it doesn't.
-        warn!("the path of the data directory is too long for the agent launcher");
+    if let Some(problem) = endpoint.problem() {
+        // Agents that connect over HTTP still work. The setup and the launcher say why it doesn't.
+        warn!("the agent launcher can't be used: {problem}");
         return Ok(None);
     }
-    match LauncherListener::bind(&endpoint) {
-        Ok(listener) => Ok(Some(listener)),
-        Err(err) if no_sockets_here(&err) => {
-            warn!("the data directory can't hold a socket for the agent launcher: {err}");
-            Ok(None)
-        }
-        Err(err) => Err(endpoint.bind_error(err)),
-    }
+    let listener = LauncherListener::bind(&endpoint);
+    Ok(Some(listener.map_err(|err| endpoint.bind_error(err))?))
 }
 
 /// Whatever holds the port gets the token of any agent that connects.
@@ -1452,6 +1446,7 @@ mod tests {
         assert!(error.contains("rotate"), "{error}");
     }
 
+    #[cfg(unix)] // Windows uses a pipe, which no file can block
     #[tokio::test]
     async fn a_blocked_socket_fails_the_start_and_frees_the_port() {
         let f = fixture(&[]).await;

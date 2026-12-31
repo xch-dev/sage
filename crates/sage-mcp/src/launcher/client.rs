@@ -1,4 +1,4 @@
-use std::{future, path::Path, time::Duration};
+use std::{future, io, path::Path, time::Duration};
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -19,15 +19,12 @@ use crate::{
 /// The variable the launcher reads its agent's token from.
 pub const AGENT_TOKEN_ENV: &str = "SAGE_AGENT_TOKEN";
 
-/// Why the launcher can't be used with a data directory.
-pub const LAUNCHER_PATH_TOO_LONG: &str = "The path of Sage's data directory is too long for \
-    clients that start Sage. Set SAGE_ROOT to a shorter one, or use a client that connects over \
-    HTTP.";
-
 const NEW_SETUP: &str = "Ask the user to edit this agent in Sage under Settings, Connected Apps, \
     choose Rotate token, copy the new setup into this app, and restart the app.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sage answers within a minute, unless something it looks up online is slow.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Runs until the MCP client closes stdin. Nothing else may write to stdout meanwhile.
 pub async fn run_agent_launcher(
@@ -39,6 +36,7 @@ pub async fn run_agent_launcher(
         endpoint: LauncherEndpoint::new(root),
         token: token.and_then(|token| AgentToken::parse(token.trim())),
         version,
+        answer_timeout: ANSWER_TIMEOUT,
     };
     launcher.serve(stdio_pipes()).await?.waiting().await?;
     Ok(())
@@ -50,6 +48,7 @@ struct AgentLauncher {
     endpoint: LauncherEndpoint,
     token: Option<AgentToken>,
     version: String,
+    answer_timeout: Duration,
 }
 
 impl AgentLauncher {
@@ -60,12 +59,14 @@ impl AgentLauncher {
                 format!("{AGENT_TOKEN_ENV} isn't set to an agent token. {NEW_SETUP}"),
             ));
         };
-        if !self.endpoint.is_supported() {
-            return Err(ToolError::new("sage_unavailable", LAUNCHER_PATH_TOO_LONG));
-        }
 
         let connect = async {
-            let mut stream = self.endpoint.connect().await.map_err(|_| unavailable())?;
+            let mut stream = self.endpoint.connect().await.map_err(|_| {
+                let problem = self.endpoint.problem();
+                problem.map_or_else(unavailable, |problem| {
+                    ToolError::new("sage_unavailable", problem)
+                })
+            })?;
             let authenticated = authenticate_to_sage(&mut stream, token).await;
             authenticated.map_err(handshake_error)?;
             Ok(stream)
@@ -78,17 +79,30 @@ impl AgentLauncher {
     async fn call(&self, request: &CallToolRequestParams) -> Result<LauncherAnswer, ToolError> {
         let mut stream = self.connect().await?;
         let exchange = async {
-            write_message(&mut stream, request).await?;
-            read_message(&mut stream).await
+            match write_message(&mut stream, request).await {
+                // Found out before anything was sent.
+                Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+                    return Err(ToolError::new(
+                        "invalid_request",
+                        "The request is too large, so it wasn't sent.",
+                    ));
+                }
+                result => result.map_err(|_| unanswered())?,
+            }
+            read_message(&mut stream).await.map_err(|_| unanswered())
         };
-        exchange.await.map_err(|_| {
-            ToolError::new(
-                "connection_lost",
-                "The connection to Sage ended before it answered. If this call acts on the \
-                 wallet, it may still have gone through, so check before you try again.",
-            )
-        })
+        timeout(self.answer_timeout, exchange)
+            .await
+            .unwrap_or_else(|_| Err(unanswered()))
     }
+}
+
+fn unanswered() -> ToolError {
+    ToolError::new(
+        "connection_lost",
+        "Sage didn't answer. If this call acts on the wallet, it may still have gone through, so \
+         check before you try again.",
+    )
 }
 
 fn unavailable() -> ToolError {
@@ -157,14 +171,15 @@ mod tests {
     use tempfile::{TempDir, tempdir};
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split},
-        sync::RwLock,
+        sync::{RwLock, oneshot},
         time::sleep,
     };
 
     use super::*;
     use crate::{
-        AgentBroker, AgentServerHandle, AgentStore, LauncherListener, NoHost, agent, agent_tools,
-        login, open_store, start_agent_server, two_wallets,
+        AgentBroker, AgentMcpHandler, AgentServerHandle, AgentStore, CONNECTION_LIMITS,
+        LauncherListener, NoHost, agent, agent_tools, login, open_store, serve_launchers,
+        start_agent_server, two_wallets,
     };
 
     struct Fixture {
@@ -219,6 +234,7 @@ mod tests {
                 endpoint: LauncherEndpoint::new(dir.path()),
                 token: Some(token),
                 version: "test".to_string(),
+                answer_timeout: ANSWER_TIMEOUT,
             },
             dir,
         }
@@ -341,6 +357,94 @@ mod tests {
         assert!(error);
         assert!(text.starts_with("connection_lost"), "{text}");
         assert!(text.contains("may still have gone through"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_sage_that_hangs_is_given_up_on() {
+        let mut f = empty(&[]).await;
+        f.launcher.answer_timeout = Duration::from_millis(200);
+        let mut listener = LauncherListener::bind(&f.launcher.endpoint).unwrap();
+        let hang = async {
+            let mut stream = listener.accept().await.unwrap();
+            crate::authenticate_launcher(&mut stream, &f.store)
+                .await
+                .unwrap();
+            future::pending::<()>().await;
+        };
+        let (error, text) = tokio::select! {
+            answer = timeout(Duration::from_secs(10), f.call("send_xch")) => answer.unwrap(),
+            () = hang => unreachable!(),
+        };
+        assert!(error);
+        assert!(text.starts_with("connection_lost"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_too_large_is_not_said_to_have_gone_through() {
+        let f = empty(&[]).await;
+        let server = f.start().await;
+        let Value::Object(arguments) = json!({ "message": "a".repeat(40 << 20) }) else {
+            unreachable!()
+        };
+        let request = CallToolRequestParams::new("sign_message").with_arguments(arguments);
+        let (error, text) = text(f.launcher.call(&request).await);
+        assert!(error);
+        assert!(text.starts_with("invalid_request"), "{text}");
+        assert!(text.contains("wasn't sent"), "{text}");
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_long_data_path_is_explained() {
+        let mut f = empty(&[]).await;
+        f.launcher.endpoint = LauncherEndpoint::new(&f.dir.path().join("long".repeat(40)));
+        let (error, text) = f.call("get_permissions").await;
+        assert!(error);
+        if cfg!(unix) {
+            assert!(text.contains("too long"), "{text}");
+        }
+    }
+
+    /// Sage has to record a transaction that it has already broadcast.
+    #[tokio::test]
+    async fn a_running_call_is_not_cut_short_when_the_server_stops() {
+        let (sage, a, _, dir) = two_wallets().await;
+        login(&sage, a).await;
+        let f = fixture_with(sage.clone(), dir, &[Capability::WalletGetWallet]).await;
+        let idle = f.broker.holders();
+        let handler = AgentMcpHandler {
+            broker: f.broker.clone(),
+            version: "test".to_string(),
+        };
+        let listener = LauncherListener::bind(&f.launcher.endpoint).unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(serve_launchers(
+            listener,
+            handler,
+            CONNECTION_LIMITS,
+            stopped,
+        ));
+
+        // Keeps the call from finishing until the server is gone.
+        let busy = sage.write().await;
+        let stopping = async {
+            sleep(Duration::from_secs(1)).await;
+            stop.send(()).unwrap();
+            server.await.unwrap();
+        };
+        let ((error, text), ()) = tokio::join!(f.call("get_wallet"), stopping);
+        assert!(error);
+        assert!(text.starts_with("connection_lost"), "{text}");
+        assert!(f.broker.holders() > idle, "the call was cut short");
+
+        drop(busy);
+        timeout(Duration::from_secs(10), async {
+            while f.broker.holders() > idle {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the call finishes");
     }
 
     #[tokio::test]

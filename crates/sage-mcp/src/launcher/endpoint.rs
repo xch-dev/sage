@@ -8,7 +8,7 @@ use std::{
     fs,
     os::unix::{
         fs::{FileTypeExt, PermissionsExt},
-        net::{SocketAddr, UnixStream as StdUnixStream},
+        net::{SocketAddr, UnixListener as StdUnixListener, UnixStream as StdUnixStream},
     },
 };
 
@@ -40,6 +40,14 @@ pub(crate) type ClientStream = NamedPipeClient;
 #[cfg(windows)]
 const ERROR_PIPE_BUSY: i32 = 231;
 
+#[cfg(unix)]
+const PATH_TOO_LONG: &str = "The path of Sage's data directory is too long for clients that start \
+    Sage. Set SAGE_ROOT to a shorter one, or use a client that connects over HTTP.";
+#[cfg(unix)]
+const NO_SOCKETS: &str = "The drive that Sage's data directory is on doesn't work with clients that \
+    start Sage, because it can't hold sockets. Set SAGE_ROOT to a directory on another drive, or \
+    use a client that connects over HTTP.";
+
 /// Where the launcher finds the Sage that uses a data directory.
 #[derive(Debug, Clone)]
 pub struct LauncherEndpoint(PathBuf);
@@ -54,6 +62,11 @@ impl LauncherEndpoint {
             io::ErrorKind::AlreadyExists => {
                 anyhow!("Sage needs {path} for agents, but something else is there. Move it away.")
             }
+            // Windows says this about a pipe that another program already has.
+            io::ErrorKind::PermissionDenied if cfg!(windows) => anyhow!(
+                "Another copy of Sage, or another program, is already listening for agents of this \
+                 data directory. Close it and try again."
+            ),
             _ => Error::new(err).context(format!("The agent server couldn't use {path}")),
         }
     }
@@ -71,12 +84,27 @@ impl LauncherEndpoint {
         Self(PathBuf::from(format!(r"\\.\pipe\sage-agents-{id}")))
     }
 
-    /// Whether the system can have a socket here. Unix limits the path to about 100 bytes.
-    pub fn is_supported(&self) -> bool {
-        #[cfg(unix)]
-        return SocketAddr::from_pathname(&self.0).is_ok();
-        #[cfg(windows)]
-        return true;
+    /// Why no launcher can connect here, whether or not Sage is running.
+    #[cfg(unix)]
+    pub fn problem(&self) -> Option<&'static str> {
+        // Unix limits the path to about 100 bytes.
+        if SocketAddr::from_pathname(&self.0).is_err() {
+            return Some(PATH_TOO_LONG);
+        }
+        // Only trying shows whether the drive can hold one.
+        let probe = self.0.with_extension("tmp");
+        match StdUnixListener::bind(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                None
+            }
+            Err(err) => no_sockets_here(&err).then_some(NO_SOCKETS),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn problem(&self) -> Option<&'static str> {
+        None
     }
 
     #[cfg(unix)]
@@ -130,7 +158,8 @@ impl Drop for LauncherListener {
 }
 
 /// Whether the file system can't hold sockets, such as exFAT on a USB drive.
-pub(crate) fn no_sockets_here(err: &io::Error) -> bool {
+#[cfg(unix)]
+fn no_sockets_here(err: &io::Error) -> bool {
     // ENOTSUP and EOPNOTSUPP on macOS. Linux has one number for both, or says EPERM.
     let codes: &[i32] = if cfg!(target_os = "macos") {
         &[45, 102]
@@ -256,7 +285,14 @@ mod tests {
 
     #[test]
     fn a_long_path_is_not_supported() {
-        assert!(LauncherEndpoint::new(Path::new("/short")).is_supported());
-        assert!(!LauncherEndpoint::new(Path::new(&"/long".repeat(40))).is_supported());
+        let long = LauncherEndpoint::new(Path::new(&"/long".repeat(40)));
+        assert_eq!(long.problem(), Some(PATH_TOO_LONG));
+    }
+
+    #[test]
+    fn checking_for_problems_leaves_nothing_behind() {
+        let dir = tempdir().unwrap();
+        assert_eq!(LauncherEndpoint::new(dir.path()).problem(), None);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

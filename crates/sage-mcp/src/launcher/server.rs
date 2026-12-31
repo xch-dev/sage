@@ -73,7 +73,11 @@ async fn serve_launcher(
     };
     let (token_hash, request) = timeout(limits.header_timeout, receive).await??;
 
-    let answer = answer(handler, token_hash, request).await;
+    // Runs to the end even if the server stops meanwhile, as over HTTP. Sage has to record a
+    // transaction that it has already broadcast.
+    let handler = handler.clone();
+    let call = tokio::spawn(async move { answer(&handler, token_hash, request).await });
+    let answer = call.await?;
 
     let deliver = async {
         send_answer(&mut stream, &answer).await?;

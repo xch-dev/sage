@@ -12,8 +12,8 @@ use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
     Agent, AgentBroker, AgentCapabilityView, AgentEdit, AgentServerHandle, AgentServerSettings,
     AgentStore, AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, Decision,
-    LAUNCHER_PATH_TOO_LONG, LauncherEndpoint, PendingAgentApproval, ResolveError, UpdatedAgent,
-    grantable_capabilities, start_agent_server, unix_timestamp_ms,
+    LauncherEndpoint, PendingAgentApproval, ResolveError, UpdatedAgent, grantable_capabilities,
+    start_agent_server, unix_timestamp_ms,
 };
 use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
@@ -362,8 +362,8 @@ pub fn agents_get_launcher_command(
     app_handle: AppHandle,
     state: State<'_, AgentsState>,
 ) -> Result<AgentLauncherCommand> {
-    if !LauncherEndpoint::new(&state.root).is_supported() {
-        return Err(error(ErrorKind::Internal, LAUNCHER_PATH_TOO_LONG));
+    if let Some(problem) = LauncherEndpoint::new(&state.root).problem() {
+        return Err(error(ErrorKind::Internal, problem));
     }
 
     #[cfg(target_os = "linux")]

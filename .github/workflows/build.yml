@@ -182,6 +182,16 @@ jobs:
         env:
           CI: true
 
+      # Agents connect through a named pipe on Windows, which the Tests job can't cover. Release mode
+      # reuses the build above and runs the program as it ships, without a console.
+      - name: Test the agent launcher's pipe (Windows x64)
+        if: matrix.platform_name == 'Windows (x64)'
+        run: cargo test --release -p sage-mcp --lib launcher
+
+      - name: Test the agent launcher program (Windows x64)
+        if: matrix.platform_name == 'Windows (x64)'
+        run: cargo test --release -p sage-tauri --test launcher
+
       # MacOS
       - name: Upload APP (MacOS)
         uses: actions/upload-artifact@v7

@@ -72,7 +72,7 @@ The launcher opens no window or wallet. It passes calls to the Sage that's alrea
 It doesn't use the port. It connects through a socket in Sage's data directory (`agents.sock`) on macOS and Linux, or a named pipe on Windows. Sage proves that it knows the agent before the launcher proves that it has the token, so another program that takes Sage's place gets neither the token nor the call.
 
 - Any MCP client that starts its servers as programs can use it, with the same command and `SAGE_AGENT_TOKEN`.
-- If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT.
+- If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT. Sage says so in the setup.
 - If you move Sage, change the path in the client.
 
 ## Tools
