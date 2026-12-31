@@ -158,8 +158,7 @@ impl Drop for LauncherListener {
 }
 
 /// Whether the file system can't hold sockets, such as exFAT on a USB drive.
-#[cfg(unix)]
-fn no_sockets_here(err: &io::Error) -> bool {
+pub(crate) fn no_sockets_here(err: &io::Error) -> bool {
     // ENOTSUP and EOPNOTSUPP on macOS. Linux has one number for both, or says EPERM.
     let codes: &[i32] = if cfg!(target_os = "macos") {
         &[45, 102]

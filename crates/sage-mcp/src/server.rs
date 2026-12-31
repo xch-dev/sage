@@ -50,8 +50,8 @@ use tracing::{debug, error, warn};
 
 use crate::{
     Agent, AgentBroker, AgentRef, AgentStore, AgentToken, AgentTool, CallOutcome, LauncherEndpoint,
-    LauncherListener, ToolError, ToolKind, agent_tools, find_agent_tool, permissions_json,
-    serve_launchers, unix_timestamp_ms,
+    LauncherListener, ToolError, ToolKind, agent_tools, find_agent_tool, no_sockets_here,
+    permissions_json, serve_launchers, unix_timestamp_ms,
 };
 
 const INSTRUCTIONS: &str = "Tools act on the wallet that is currently open in Sage. \
@@ -214,8 +214,14 @@ fn bind_launchers(root: &Path) -> anyhow::Result<Option<LauncherListener>> {
         warn!("the agent launcher can't be used: {problem}");
         return Ok(None);
     }
-    let listener = LauncherListener::bind(&endpoint);
-    Ok(Some(listener.map_err(|err| endpoint.bind_error(err))?))
+    match LauncherListener::bind(&endpoint) {
+        Ok(listener) => Ok(Some(listener)),
+        Err(err) if no_sockets_here(&err) => {
+            warn!("the data directory can't hold a socket for the agent launcher: {err}");
+            Ok(None)
+        }
+        Err(err) => Err(endpoint.bind_error(err)),
+    }
 }
 
 /// Whatever holds the port gets the token of any agent that connects.
