@@ -86,8 +86,8 @@ It doesn't use the port. It connects through a socket in Sage's data directory (
 
 - Any MCP client that starts its servers as programs can use it, with the same command and `SAGE_AGENT_TOKEN`.
 - If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT. Sage says so in the setup.
-- If you move Sage, change the path in the client, or save and install the Claude Desktop extension again. Do the same if you change Sage's data directory.
 - While a client is open, it keeps the launcher running, even if Sage's window is closed. So on Windows, Sage's installer may ask to close Sage when you update. Let it, then open Sage and start the agent server again. If the client still can't reach Sage, restart the client.
+- If you move Sage or its data directory, change the path in the client. For the Claude Desktop extension, rotate the agent's token to see the setup again, then save and install the extension again.
 
 ## Tools
 
@@ -137,7 +137,7 @@ If the wallet can't cover a request you approved, the agent gets `insufficient_f
 
 - **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
 - **Pause** stops an agent and ends its requests, but keeps its permissions and token. **Resume** lets it go on.
-- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it. In the Claude Desktop extension, replace the token in its settings.
+- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it. For the Claude Desktop extension, replace the token in the extension's settings.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
 
 If the current wallet is outside an agent's scope, calls that act on the wallet fail with `wallet_not_in_scope` until you switch back. Deleting a wallet drops it from every agent's selected wallets, so importing it again later doesn't give an agent access back. An agent allowed to use all wallets can use it again.

@@ -86,14 +86,22 @@ mod tests {
         let extension = desktop_extension(&launcher(None)).unwrap();
         let manifest = unpack(extension.clone(), "manifest.json");
         let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+        let sage = r"C:\Program Files\Sage\sage-tauri.exe";
         assert_eq!(
-            manifest["server"]["mcp_config"],
+            manifest["server"],
             json!({
-                "command": r"C:\Program Files\Sage\sage-tauri.exe",
-                "args": ["--mcp"],
-                "env": { "SAGE_AGENT_TOKEN": "${user_config.token}" },
+                "type": "binary",
+                "entry_point": sage,
+                "mcp_config": {
+                    "command": sage,
+                    "args": ["--mcp"],
+                    "env": { "SAGE_AGENT_TOKEN": "${user_config.token}" },
+                },
             })
         );
+        assert_eq!(manifest["manifest_version"], "0.3");
+        let platforms = &manifest["compatibility"]["platforms"];
+        assert_eq!(platforms, &json!(["darwin", "win32"]));
         let token = &manifest["user_config"]["token"];
         assert_eq!(token["sensitive"], true);
         assert_eq!(token["required"], true);

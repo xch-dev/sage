@@ -228,7 +228,7 @@ export function AgentTokenSetup({
                 For clients that connect to a URL. Add this to your
                 client&apos;s MCP settings. Some clients use different names for
                 these fields. If yours starts its servers as programs instead,
-                use the config under Claude Desktop.
+                use the config file under Claude Desktop.
               </Trans>
             }
             value={snippets.json}
@@ -274,9 +274,10 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
       {replaced && (
         <p className='text-sm'>
           <Trans>
-            If you installed the Sage extension before, open Settings →
-            Extensions in Claude Desktop, and replace the token in Sage&apos;s
-            settings with the one below. Otherwise, install it now.
+            If Claude Desktop already has the Sage extension, open Settings →
+            Extensions there and replace its token with the one below. If you
+            used the config file, replace the sage entry in it instead. If you
+            moved Sage, or never set it up, install the extension:
           </Trans>
         </p>
       )}
@@ -299,8 +300,8 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
       <p className='text-sm text-muted-foreground'>
         <Trans>
           It starts Sage in the background to connect, but you still need to
-          open Sage yourself. If you move Sage, save and install the extension
-          again.
+          open Sage yourself. If you move Sage later, rotate this agent&apos;s
+          token to see this again, and install the extension again.
         </Trans>
       </p>
     </div>

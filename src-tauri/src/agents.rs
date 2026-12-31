@@ -19,7 +19,7 @@ use sage_mcp::{
 use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, command};
+use tauri::{AppHandle, Emitter, Manager, State, Window, command};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::error;
@@ -374,7 +374,8 @@ pub fn agents_get_launcher_command(
 #[command]
 #[specta]
 pub async fn agents_save_desktop_extension(
-    window: WebviewWindow,
+    // Not a `WebviewWindow`, which Tauri refuses while a Sage App is open in the window.
+    window: Window,
     state: State<'_, AgentsState>,
 ) -> Result<bool> {
     let launcher = launcher_command(window.app_handle(), &state.root)?;

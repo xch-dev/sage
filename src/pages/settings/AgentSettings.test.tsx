@@ -12,6 +12,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentServerStatus, RpcStatus } from '../../bindings';
+import { AgentTokenSetup } from '../../components/AgentTokenSetup';
 import { AgentSettings } from './AgentSettings';
 
 const commands = vi.hoisted(() => ({
@@ -514,6 +515,30 @@ describe('AgentSettings', () => {
     fireEvent.click(save);
     await screen.findByRole('button', { name: 'Saved' });
     expect(addError).not.toHaveBeenCalled();
+  });
+
+  it('says how to update an extension only when the token was replaced', async () => {
+    const update = /already has the Sage extension/;
+    await showDesktopSetup();
+    expect(await screen.findByText(update)).toBeDefined();
+    cleanup();
+
+    render(
+      <I18nProvider i18n={i18n}>
+        <AgentTokenSetup
+          token='sage_agent_new'
+          runningPort={9258}
+          savedPort={9258}
+          runOnStartup
+          onRunOnStartupChange={vi.fn()}
+          serverLocked={false}
+          agentName='Claude Desktop'
+          replaced={false}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', { name: 'Save extension' });
+    expect(screen.queryByText(update)).toBeNull();
   });
 
   it('reports an extension that could not be saved', async () => {
