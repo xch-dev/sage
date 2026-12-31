@@ -6,7 +6,7 @@
     "build": "node ./build.mjs"
   },
   "dependencies": {
-    "@radix-ui/react-tooltip": "^1.5.1",
+    "@radix-ui/react-tooltip": "^1.5.3",
     "@tauri-apps/api": "^2.10.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -17,10 +17,10 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.6"
   }
 }
