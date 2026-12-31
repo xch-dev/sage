@@ -275,18 +275,20 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
         <p className='text-sm'>
           <Trans>
             If Claude Desktop already has the Sage extension, open Settings →
-            Extensions there and replace its token with the one below. If you
-            used the config file, replace the sage entry in it instead. If you
-            moved Sage, or never set it up, install the extension:
+            Plugins → Sage there and replace its token with the one below. If
+            you used the config file, replace the sage entry in it instead. If
+            you moved Sage, uninstall the old extension there, and then install
+            it again:
           </Trans>
         </p>
       )}
       <p className='text-sm'>
         <Trans>
-          Save the extension, then open the file. Claude Desktop asks to install
-          it, and then for a token. Paste the one below before you close this.
-          If the file doesn&apos;t open in Claude Desktop, install it from
-          Settings → Extensions there.
+          Save the extension. In Claude Desktop, open Settings → Desktop app →
+          Manage. Next to Extensions, open Advanced settings, click Install
+          extension and choose the file. On a Mac, you can open the file
+          instead. Claude Desktop asks for a token. Paste the one below before
+          you close this.
         </Trans>
       </p>
       <Button className='w-full' onClick={save} disabled={saving}>
@@ -303,7 +305,7 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
         <Trans>
           Claude Desktop starts Sage in the background to connect, but you still
           need to open Sage yourself. If you move Sage later, rotate this
-          agent&apos;s token to see this again, and install the extension again.
+          agent&apos;s token to see this again, and reinstall the extension.
         </Trans>
       </p>
     </div>
