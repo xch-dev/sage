@@ -165,6 +165,17 @@ export const MIN_AGENT_PORT = 1024;
 /** Where Codex looks for the token, since it can't be passed to its setup command. */
 export const AGENT_TOKEN_VARIABLE = 'SAGE_AGENT_TOKEN';
 
+// Where Claude Desktop keeps its config. Its settings no longer have a button that opens it.
+export function claudeDesktopConfigPath(platform: string): string {
+  const folder =
+    platform === 'windows'
+      ? '%LOCALAPPDATA%\\Claude-Data\\claude_pzs8sxrjxfjjc\\'
+      : platform === 'macos'
+        ? '~/Library/Application Support/Claude/'
+        : '~/.config/Claude/';
+  return `${folder}claude_desktop_config.json`;
+}
+
 // The Claude Desktop config, which starts Sage as a program instead of connecting to a port.
 export function claudeDesktopConfig(
   token: string,

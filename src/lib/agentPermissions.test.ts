@@ -14,6 +14,7 @@ import {
   hasUnsavedAgentChanges,
   initialAgentCapabilities,
   claudeDesktopConfig,
+  claudeDesktopConfigPath,
   mcpClientSnippets,
   replaceGroupCapabilities,
   toEditorDefinitions,
@@ -250,6 +251,22 @@ describe('claudeDesktopConfig', () => {
       SAGE_AGENT_TOKEN: 'secret',
       SAGE_ROOT: '/d',
     });
+  });
+});
+
+describe('claudeDesktopConfigPath', () => {
+  it.each([
+    [
+      'macos',
+      '~/Library/Application Support/Claude/claude_desktop_config.json',
+    ],
+    [
+      'windows',
+      '%LOCALAPPDATA%\\Claude-Data\\claude_pzs8sxrjxfjjc\\claude_desktop_config.json',
+    ],
+    ['linux', '~/.config/Claude/claude_desktop_config.json'],
+  ])('finds the config on %s', (platform, path) => {
+    expect(claudeDesktopConfigPath(platform)).toBe(path);
   });
 });
 

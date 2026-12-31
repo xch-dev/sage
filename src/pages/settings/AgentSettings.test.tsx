@@ -487,6 +487,11 @@ describe('AgentSettings', () => {
       env: { SAGE_AGENT_TOKEN: 'sage_agent_new' },
     });
     expect(screen.queryByText(/moves from port/)).toBeNull();
+    expect(
+      screen.getByText(
+        /^Open ~\/Library\/Application Support\/Claude\/claude_/,
+      ),
+    ).toBeDefined();
   });
 
   it('says why Claude Desktop cannot start Sage', async () => {

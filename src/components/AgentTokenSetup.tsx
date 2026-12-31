@@ -10,6 +10,7 @@ import { useErrors } from '@/hooks/useErrors';
 import {
   AGENT_TOKEN_VARIABLE,
   claudeDesktopConfig,
+  claudeDesktopConfigPath,
   mcpClientSnippets,
 } from '@/lib/agentPermissions';
 import { t } from '@lingui/core/macro';
@@ -51,6 +52,8 @@ export function AgentTokenSetup({
     replaced,
     windows: platform() === 'windows',
   });
+
+  const configPath = claudeDesktopConfigPath(platform());
 
   const [client, setClient] = useState(() => initialClient(agentName));
   const [launcher, setLauncher] = useState<AgentLauncherCommand | null>(null);
@@ -146,15 +149,13 @@ export function AgentTokenSetup({
               intro={
                 replaced ? (
                   <Trans>
-                    In Claude Desktop, open Settings → Developer → Edit Config.
-                    Replace the sage entry in the config file with this one, and
-                    keep the rest.
+                    Open {configPath} in a text editor. Replace the sage entry
+                    with this one, and keep the rest.
                   </Trans>
                 ) : (
                   <Trans>
-                    In Claude Desktop, open Settings → Developer → Edit Config.
-                    Add this to the config file. If it already has mcpServers,
-                    add only the sage entry to it.
+                    Open {configPath} in a text editor and add this. If it
+                    already has mcpServers, add only the sage entry to it.
                   </Trans>
                 )
               }
@@ -162,8 +163,9 @@ export function AgentTokenSetup({
               copyLabel={t`Copy config`}
               note={
                 <Trans>
-                  Then quit Claude Desktop and open it again. It starts Sage in
-                  the background to connect, but you still need to open Sage
+                  Then quit Claude Desktop completely and open it again, because
+                  closing its window isn&apos;t enough. It starts Sage in the
+                  background to connect, but you still need to open Sage
                   yourself.
                 </Trans>
               }
@@ -250,7 +252,7 @@ function Snippet({ intro, value, copyLabel, note }: SnippetProps) {
 
   return (
     <div className='space-y-3'>
-      <p className='text-sm'>{intro}</p>
+      <p className='text-sm break-words'>{intro}</p>
       <pre className='select-text whitespace-pre-wrap wrap-anywhere rounded-md border bg-muted/50 p-3 font-mono text-xs leading-relaxed'>
         {value}
       </pre>

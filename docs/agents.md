@@ -51,7 +51,13 @@ Other MCP clients (JSON config):
 }
 ```
 
-Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. In Claude Desktop, open **Settings → Developer → Edit Config**, add this to the config file, and restart Claude Desktop. If the file already has `mcpServers`, add only the `sage` entry to it. Sage fills in the real path and token:
+Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. Add this to Claude Desktop's config file, `claude_desktop_config.json`. If the file already has `mcpServers`, add only the `sage` entry to it. Then quit Claude Desktop completely and open it again, because closing its window isn't enough. The file is in:
+
+- **macOS:** `~/Library/Application Support/Claude/`
+- **Windows:** `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\`, or `%APPDATA%\Claude\` in some versions
+- **Linux:** `~/.config/Claude/`
+
+Older versions of Claude Desktop open it from **Settings → Developer → Edit Config**. Sage fills in the real path and token:
 
 ```json
 {
@@ -73,7 +79,8 @@ It doesn't use the port. It connects through a socket in Sage's data directory (
 
 - Any MCP client that starts its servers as programs can use it, with the same command and `SAGE_AGENT_TOKEN`.
 - If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT. Sage says so in the setup.
-- If you move Sage, change the path in the client.
+- If you move Sage, change the path in the client. Until then, Claude Desktop says that Sage couldn't start because its command wasn't found.
+- While a client is open, it keeps the launcher running, even if Sage's window is closed. So on Windows, Sage's installer may ask to close Sage when you update. Let it, then open Sage and start the agent server again. If the client still can't reach Sage, restart the client.
 
 ## Tools
 
