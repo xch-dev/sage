@@ -87,20 +87,27 @@ import {
   useRef,
   useState,
 } from 'react';
+import { toast } from 'react-toastify';
 import { useTheme } from 'theme-o-rama';
 import { formatNumber } from '../i18n';
 
 export interface WalletConnectContextType {
   sessions: SessionTypes.Struct[];
+  /** Settles once the site's request arrives or pairing fails, which it reports. */
   pair: (uri: string) => Promise<void>;
   disconnect: (topic: string) => Promise<void>;
+  /** Whether Sage is pairing, or asking the user about a site's request. */
   connecting: boolean;
 }
+
+/** How long to wait for a site's request, including for WalletConnect to start. */
+export const PAIRING_TIMEOUT_MS = 30_000;
 
 export const WalletConnectContext = createContext<
   WalletConnectContextType | undefined
 >(undefined);
 
+type WalletConnectClient = InstanceType<typeof SignClient>;
 type SessionRequest = SignClientTypes.EventArguments['session_request'];
 type SessionProposal = SignClientTypes.EventArguments['session_proposal'];
 
@@ -125,6 +132,15 @@ async function activeAccount(): Promise<string | null> {
   return wallet ? walletAccount(network.kind, wallet.fingerprint) : null;
 }
 
+/** Why pairing failed, without the URI, which holds a secret. */
+function pairingError(error: unknown, uri: string): string {
+  const message = error instanceof Error ? error.message : 'Failed to pair';
+  if (message.startsWith('Pairing already exists')) {
+    return t`This connection was already used. Get a new link or code from the site.`;
+  }
+  return uri ? message.split(uri).join('…') : message;
+}
+
 export function WalletConnectProvider({ children }: { children: ReactNode }) {
   const { isReadOnly } = useWallet();
   const { addError } = useErrors();
@@ -144,6 +160,15 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   const pendingRef = useRef<SessionRequest[]>([]);
   const pendingProposalRef = useRef<PendingProposal | null>(null);
   const answeringRef = useRef(new Set<number>());
+
+  // Ends the wait for a site's request, while there is one
+  const endPairingRef = useRef<(() => void) | null>(null);
+  // Resolves once the client's events are being handled
+  const [clientReady, resolveClientReady] = useMemo(() => {
+    let resolve: (client: WalletConnectClient) => void = () => undefined;
+    const ready = new Promise<WalletConnectClient>((r) => (resolve = r));
+    return [ready, resolve] as const;
+  }, []);
 
   const updatePending = useCallback(
     (update: (pending: SessionRequest[]) => SessionRequest[]) => {
@@ -173,9 +198,11 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           'https://github.com/xch-dev/sage/blob/main/src-tauri/icons/icon.png?raw=true',
         ],
       },
-    }).then((client) => {
-      setSignClient(client);
-    });
+    })
+      .then((client) => {
+        setSignClient(client);
+      })
+      .catch((error) => console.error('WalletConnect failed to start:', error));
   }, []);
 
   const respondWithError = useCallback(
@@ -269,7 +296,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setConnecting(false);
+      endPairingRef.current?.();
 
       try {
         const {
@@ -404,6 +431,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     signClient.on('session_request', handleSessionRequest);
     signClient.on('session_request_expire', handleRequestExpire);
     signClient.on('session_delete', handleSessionDelete);
+    resolveClientReady(signClient);
     return () => {
       signClient.off('session_proposal', handleSessionProposal);
       signClient.off('proposal_expire', handleProposalExpire);
@@ -413,6 +441,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     };
   }, [
     signClient,
+    resolveClientReady,
     handleAndRespond,
     isForActiveWallet,
     respondWithError,
@@ -428,23 +457,52 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     answeringRef,
   );
 
-  const pair = async (uri: string) => {
-    if (!signClient) {
-      console.error('Sign client not initialized');
-      return;
-    }
+  const pair = useCallback(
+    async (uri: string) => {
+      // One at a time, since any site's request ends the wait
+      if (endPairingRef.current || pendingProposalRef.current) {
+        addError({
+          kind: 'walletconnect',
+          reason: t`Sage is already connecting to a site`,
+        });
+        return;
+      }
 
-    try {
+      let timeout: number | undefined;
+      let ended = false;
       setConnecting(true);
-      await signClient.core.pairing.pair({ uri });
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Failed to pair';
-      addError({ kind: 'walletconnect', reason: errorMessage });
-      console.error('WalletConnect pairing failed:', error);
-      setConnecting(false);
-    }
-  };
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          endPairingRef.current = resolve;
+          timeout = window.setTimeout(
+            () =>
+              reject(
+                new Error(
+                  t`The site's connection request didn't arrive. Check your internet connection, or get a new link or code from the site. Each one works once and expires after a few minutes.`,
+                ),
+              ),
+            PAIRING_TIMEOUT_MS,
+          );
+          clientReady
+            .then(async (client) => {
+              if (!ended) await client.core.pairing.pair({ uri });
+            })
+            .catch(reject);
+        });
+      } catch (error) {
+        const reason = pairingError(error, uri);
+        addError({ kind: 'walletconnect', reason });
+        console.error('WalletConnect pairing failed:', reason);
+      } finally {
+        ended = true;
+        window.clearTimeout(timeout);
+        endPairingRef.current = null;
+        setConnecting(false);
+      }
+    },
+    [addError, clientReady],
+  );
 
   const disconnect = async (topic: string) => {
     if (!signClient) {
@@ -551,6 +609,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
       await acknowledged();
       setSessions(signClient.session.getAll());
+      toast.success(t`Connected. You can return to the site`);
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : 'Failed to connect';
@@ -594,7 +653,12 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
   return (
     <WalletConnectContext.Provider
-      value={{ pair, sessions, disconnect, connecting }}
+      value={{
+        pair,
+        sessions,
+        disconnect,
+        connecting: connecting || pendingProposal !== null,
+      }}
     >
       {children}
       {!hasTurn ? null : pendingProposal ? (

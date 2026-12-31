@@ -1,5 +1,6 @@
 import { OFFER_URL_HOSTS } from '@/lib/offerData';
 import { addressInfo, isValidAssetId } from '@/lib/utils';
+import { PairingUri, parsePairingUri } from '@/walletconnect/pairingUri';
 import { bech32m } from 'bech32';
 
 const SCHEME_PREFIX = 'sage:';
@@ -37,7 +38,12 @@ interface InstallAppDeepLink {
   url: string;
 }
 
-export type DeepLink = TakeOfferDeepLink | SendDeepLink | InstallAppDeepLink;
+interface ConnectDeepLink extends PairingUri {
+  action: 'connect';
+}
+
+export type DeepLink =
+  TakeOfferDeepLink | SendDeepLink | InstallAppDeepLink | ConnectDeepLink;
 
 type DeepLinkError =
   'invalid_scheme' | 'missing_action' | 'unsupported_action' | 'invalid_params';
@@ -163,6 +169,11 @@ function parseInstallApp(params: URLSearchParams): InstallAppDeepLink | null {
   return { action: 'install_app', url: `${url.origin}${url.pathname}` };
 }
 
+function parseConnect(params: URLSearchParams): ConnectDeepLink | null {
+  const pairing = parsePairingUri(params.get('uri') ?? '');
+  return pairing && { action: 'connect', ...pairing };
+}
+
 /** Whether `text` is meant as a `sage:` link, valid or not. */
 export function isDeepLink(text: string): boolean {
   return text.trim().toLowerCase().startsWith(SCHEME_PREFIX);
@@ -217,6 +228,9 @@ export function parseDeepLinkUrl(url: string): ParseResult {
       break;
     case 'install_app':
       link = parseInstallApp(params);
+      break;
+    case 'connect':
+      link = parseConnect(params);
       break;
     default:
       // Only echo the action back when it is short and printable

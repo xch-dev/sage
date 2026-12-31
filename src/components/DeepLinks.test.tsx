@@ -87,6 +87,16 @@ describe('DeepLinks', () => {
     screen.getByText('https://xch.place/');
   });
 
+  it('says that the site is unknown, without showing the connection secret', () => {
+    const uri = `wc:${'a1'.repeat(32)}@2?relay-protocol=irn&symKey=${'b2'.repeat(32)}`;
+    mocks.link = { action: 'connect', uri };
+    show();
+    screen.getByText(/doesn't know which site yet/);
+    expect(document.body.innerHTML).not.toContain('a1a1');
+    expect(document.body.innerHTML).not.toContain('b2b2');
+    expect(screen.queryByText(/will be lost/)).toBeNull();
+  });
+
   it('waits its turn behind other prompts', () => {
     mocks.hasTurn = false;
     show();

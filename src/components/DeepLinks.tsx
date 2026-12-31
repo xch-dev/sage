@@ -33,14 +33,19 @@ export function DeepLinks() {
               <p>
                 <LinkRequest link={linkToConfirm} />
               </p>
-              <p className='line-clamp-3 break-all font-mono text-xs text-foreground'>
-                {linkTarget(linkToConfirm)}
-              </p>
-              <p>
-                <Trans>
-                  Anything you haven&apos;t finished on this page will be lost.
-                </Trans>
-              </p>
+              {linkToConfirm.action !== 'connect' && (
+                <>
+                  <p className='line-clamp-3 break-all font-mono text-xs text-foreground'>
+                    {linkTarget(linkToConfirm)}
+                  </p>
+                  <p>
+                    <Trans>
+                      Anything you haven&apos;t finished on this page will be
+                      lost.
+                    </Trans>
+                  </p>
+                </>
+              )}
             </div>
           </DialogDescription>
         </DialogHeader>
@@ -59,7 +64,7 @@ export function DeepLinks() {
 }
 
 /** What tells one link from another, so the user knows which one they agree to. */
-function linkTarget(link: DeepLink) {
+function linkTarget(link: Exclude<DeepLink, { action: 'connect' }>) {
   switch (link.action) {
     case 'send':
       return link.address;
@@ -92,6 +97,15 @@ function LinkRequest({ link }: { link: DeepLink }) {
         <Trans>
           This link installs the app below. You can review it before installing
           anything.
+        </Trans>
+      );
+    case 'connect':
+      return (
+        <Trans>
+          This link asks to connect a site to your wallet through WalletConnect.
+          Sage doesn&apos;t know which site yet. If you open it, you&apos;ll see
+          who is asking and can still refuse. Only open it if you just chose to
+          connect Sage to a site.
         </Trans>
       );
   }

@@ -354,6 +354,68 @@ describe('parseDeepLinkUrl', () => {
   });
 });
 
+describe('connect links', () => {
+  const TOPIC = 'a1'.repeat(32);
+  const KEY = 'b2'.repeat(32);
+  const PAIRING = `wc:${TOPIC}@2?relay-protocol=irn&symKey=${KEY}`;
+  const connect = (uri: string) =>
+    parseDeepLinkUrl(`sage:connect?uri=${encodeURIComponent(uri)}`);
+
+  it('accepts a WalletConnect v2 pairing URI, with either prefix', () => {
+    const expected = { ok: true, link: { action: 'connect', uri: PAIRING } };
+    expect(connect(PAIRING)).toEqual(expected);
+    expect(
+      parseDeepLinkUrl(
+        `SAGE://Connect/?uri=${encodeURIComponent(PAIRING).toLowerCase().replace('symkey', 'symKey')}`,
+      ),
+    ).toEqual(expected);
+  });
+
+  it('keeps only the parts it checked, and reads the expiry', () => {
+    expect(
+      connect(
+        `wc:${TOPIC}@2?expiryTimestamp=1700000000&methods=wc_sessionPropose&relay-protocol=irn&symKey=${KEY}&extra=1`,
+      ),
+    ).toEqual({
+      ok: true,
+      link: { action: 'connect', uri: PAIRING, expiresAt: 1700000000000 },
+    });
+  });
+
+  it.each([
+    ['no uri', 'sage:connect'],
+    ['an empty uri', 'sage:connect?uri='],
+    ['a uri that was not encoded', `sage:connect?uri=${PAIRING}`],
+  ])('rejects %s', (_, url) => {
+    expect(parseDeepLinkUrl(url)).toEqual({
+      ok: false,
+      error: 'invalid_params',
+    });
+  });
+
+  it.each([
+    ['another scheme', PAIRING.replace('wc:', 'https:')],
+    ['a doubled scheme', `wc:${PAIRING}`],
+    ['the wc:// form', PAIRING.replace('wc:', 'wc://')],
+    ['a Base64 URI', btoa(PAIRING)],
+    ['version 1', PAIRING.replace('@2', '@1')],
+    ['version 20', PAIRING.replace('@2', '@20')],
+    ['a short topic', PAIRING.replace(TOPIC, TOPIC.slice(1))],
+    ['a topic that is not hex', PAIRING.replace(TOPIC, 'z'.repeat(64))],
+    ['no key', `wc:${TOPIC}@2?relay-protocol=irn`],
+    ['a short key', PAIRING.slice(0, -1)],
+    ['a long key', `${PAIRING}0`],
+    ['two keys', `${PAIRING}&symKey=${'c3'.repeat(32)}`],
+    ['no relay', `wc:${TOPIC}@2?symKey=${KEY}`],
+    ['another relay', PAIRING.replace('irn', 'waku')],
+    ['a malformed expiry', `${PAIRING}&expiryTimestamp=soon`],
+    ['a trailing line', `${PAIRING}\n`],
+    ['a URI that is too long', `${PAIRING}&x=${'a'.repeat(2048)}`],
+  ])('rejects %s', (_, uri) => {
+    expect(connect(uri)).toEqual({ ok: false, error: 'invalid_params' });
+  });
+});
+
 describe('link builders', () => {
   it('builds a send link the parser accepts', () => {
     expect(parseDeepLinkUrl(buildSendLink(XCH) ?? '')).toEqual({

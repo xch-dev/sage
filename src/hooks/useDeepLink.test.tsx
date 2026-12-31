@@ -21,7 +21,13 @@ const OFFER_URL =
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  toast: { error: vi.fn(), info: vi.fn() },
+  toast: {
+    error: vi.fn(),
+    info: vi.fn(),
+    loading: vi.fn(() => 'loading'),
+    dismiss: vi.fn(),
+  },
+  walletConnect: { pair: vi.fn(async () => undefined), connecting: false },
   wallet: { wallet: null as object | null, isInitialized: false },
   platform: { supportsSageApps: true },
   features: { offersEnabled: true },
@@ -42,6 +48,9 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 }));
 vi.mock('react-toastify', () => ({ toast: mocks.toast }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => mocks.wallet }));
+vi.mock('@/hooks/useWalletConnect', () => ({
+  useWalletConnect: () => mocks.walletConnect,
+}));
 vi.mock('@/lib/apps/platform', () => ({
   get supportsSageApps() {
     return mocks.platform.supportsSageApps;
@@ -83,6 +92,7 @@ beforeEach(() => {
   mocks.wallet = { wallet: {}, isInitialized: true };
   mocks.platform.supportsSageApps = true;
   mocks.features.offersEnabled = true;
+  mocks.walletConnect.connecting = false;
   mocks.initialUrls = null;
   mocks.commands.validateAddress.mockResolvedValue(true);
   mocks.commands.getNetwork.mockResolvedValue(MAINNET);
@@ -177,6 +187,7 @@ describe('useDeepLink', () => {
       );
       expect(mocks.toast.info).toHaveBeenCalledWith(
         'Another link was ignored. Answer the first one, then retry',
+        { toastId: 'link-ignored' },
       );
       await act(async () => hook.result.current.confirmLink());
       await waitFor(() =>
@@ -404,6 +415,184 @@ describe('useDeepLink', () => {
       const hook = await mount();
       hook.unmount();
       expect(openInAppDeepLink(`sage:send?address=${XCH}`)).toBe(false);
+    });
+  });
+
+  describe('connect', () => {
+    const SECRET = 'b2'.repeat(32);
+    const pairing = (topic = 'a1') =>
+      `wc:${topic.repeat(32)}@2?relay-protocol=irn&symKey=${SECRET}`;
+    const connect = (uri = pairing()) =>
+      `sage:connect?uri=${encodeURIComponent(uri)}`;
+    const { walletConnect } = mocks;
+    const arrive = (url: string) => act(async () => mocks.onOpenUrl?.([url]));
+
+    afterEach(() => vi.useRealTimers());
+
+    it('pairs only once the user agrees, and stays on the page', async () => {
+      let finish: () => void = () => undefined;
+      walletConnect.pair.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve(undefined))),
+      );
+      const hook = await mount();
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm).toEqual({
+        action: 'connect',
+        uri: pairing(),
+      });
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+
+      await act(async () => hook.result.current.confirmLink());
+      expect(walletConnect.pair).toHaveBeenCalledExactlyOnceWith(pairing());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.toast.loading).toHaveBeenCalledTimes(1);
+      expect(mocks.toast.dismiss).not.toHaveBeenCalled();
+
+      await act(async () => finish());
+      expect(mocks.toast.dismiss).toHaveBeenCalledWith('loading');
+    });
+
+    it('holds a cold-launch link until the wallet lookup settles', async () => {
+      mocks.wallet = { wallet: null, isInitialized: false };
+      mocks.initialUrls = [connect()];
+      const hook = await mount();
+      expect(hook.result.current.linkToConfirm).toBeNull();
+
+      mocks.wallet = { wallet: {}, isInitialized: true };
+      hook.rerender();
+      await act(() => Promise.resolve());
+      expect(hook.result.current.linkToConfirm?.action).toBe('connect');
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+    });
+
+    it('needs a wallet, both when it arrives and when it is opened', async () => {
+      mocks.wallet = { wallet: null, isInitialized: true };
+      const hook = await mount();
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm).toBeNull();
+
+      mocks.wallet = { wallet: {}, isInitialized: true };
+      hook.rerender();
+      await arrive(connect());
+      mocks.wallet = { wallet: null, isInitialized: true };
+      hook.rerender();
+      await act(async () => hook.result.current.confirmLink());
+      expect(mocks.toast.error).toHaveBeenCalledTimes(2);
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+    });
+
+    it('refuses an expired link, before asking or when it is opened', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_700_000_000_000);
+      const hook = await mount();
+      await arrive(connect(`${pairing()}&expiryTimestamp=1700000000`));
+      expect(hook.result.current.linkToConfirm).toBeNull();
+      expect(mocks.toast.error).toHaveBeenCalledTimes(1);
+
+      await arrive(connect(`${pairing()}&expiryTimestamp=1700000300`));
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      vi.setSystemTime(1_700_000_300_000);
+      await act(async () => hook.result.current.confirmLink());
+      expect(mocks.toast.error).toHaveBeenCalledTimes(2);
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+    });
+
+    it("doesn't ask while Sage is already connecting", async () => {
+      walletConnect.connecting = true;
+      const hook = await mount();
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm).toBeNull();
+      expect(mocks.toast.info).toHaveBeenCalledWith(
+        'Sage is already connecting to a site',
+        { toastId: 'connect-busy' },
+      );
+    });
+
+    it("doesn't start a second pairing if one began while it asked", async () => {
+      const hook = await mount();
+      await arrive(connect());
+      walletConnect.connecting = true;
+      hook.rerender();
+      await act(async () => hook.result.current.confirmLink());
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+    });
+
+    it('stops a page asking again and again after a cancel', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_700_000_000_000);
+      const hook = await mount();
+      await arrive(connect());
+      await act(async () => hook.result.current.dismissLink());
+
+      // Each one that comes too soon restarts the wait
+      for (const topic of ['c3', 'd4']) {
+        vi.setSystemTime(Date.now() + 9_000);
+        await arrive(connect(pairing(topic)));
+        expect(hook.result.current.linkToConfirm).toBeNull();
+      }
+
+      vi.setSystemTime(Date.now() + 10_000);
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+    });
+
+    it("doesn't hold back a scanned link or another action after a cancel", async () => {
+      const hook = await mount();
+      await arrive(connect());
+      await act(async () => hook.result.current.dismissLink());
+
+      await act(async () => {
+        openInAppDeepLink(connect());
+      });
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      await act(async () => hook.result.current.dismissLink());
+
+      await arrive(`sage:send?address=${XCH}`);
+      expect(hook.result.current.linkToConfirm?.action).toBe('send');
+    });
+
+    it('pairs straight away when pasted in the connection settings', async () => {
+      window.location.hash = '#/settings/connections';
+      await mount();
+      await act(async () => {
+        openInAppDeepLink(connect());
+      });
+      expect(walletConnect.pair).toHaveBeenCalledWith(pairing());
+    });
+
+    it('asks first when pasted elsewhere, or opened from outside there', async () => {
+      window.location.hash = '#/wallet/send/xch';
+      const hook = await mount();
+      await act(async () => {
+        openInAppDeepLink(connect());
+      });
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      await act(async () => hook.result.current.confirmLink());
+      walletConnect.pair.mockClear();
+
+      window.location.hash = '#/settings/connections';
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      expect(walletConnect.pair).not.toHaveBeenCalled();
+    });
+
+    it('leaves a plain wc: URI for the field', async () => {
+      await mount();
+      expect(openInAppDeepLink(pairing())).toBe(false);
+    });
+
+    it('keeps the secret out of session storage and messages', async () => {
+      const hook = await mount();
+      await arrive(connect());
+      await arrive(connect(pairing('c3')));
+      await act(async () => hook.result.current.confirmLink());
+      await arrive(connect(pairing().slice(0, -1)));
+      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link');
+
+      const shown = Object.values(mocks.toast).map((fn) => fn.mock.calls);
+      const stored = JSON.stringify({ ...sessionStorage });
+      expect(stored).toContain('symKey');
+      expect(stored + JSON.stringify(shown)).not.toContain('b2b2');
     });
   });
 });

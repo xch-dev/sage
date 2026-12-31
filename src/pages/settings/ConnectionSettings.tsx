@@ -11,6 +11,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import type { CustomError } from '@/contexts/ErrorContext';
 import { useBiometric } from '@/hooks/useBiometric';
+import { openInAppDeepLink } from '@/hooks/useDeepLink';
 import { useErrors } from '@/hooks/useErrors';
 import { useScannerOrClipboard } from '@/hooks/useScannerOrClipboard';
 import { useWalletConnect } from '@/hooks/useWalletConnect';
@@ -39,7 +40,7 @@ export function ConnectionSettings() {
   );
 }
 
-function WalletConnectSettings() {
+export function WalletConnectSettings() {
   const { pair, sessions, disconnect, connecting } = useWalletConnect();
   const [uri, setUri] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +51,12 @@ function WalletConnectSettings() {
   );
 
   const handlePair = async () => {
+    // A `sage:` link that was typed or pasted from the keyboard
+    if (openInAppDeepLink(uri)) {
+      setUri('');
+      return;
+    }
+
     try {
       setError(null);
       await pair(uri);

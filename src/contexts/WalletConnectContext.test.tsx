@@ -11,7 +11,12 @@ import {
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WalletConnectProvider } from './WalletConnectContext';
+import { useWalletConnect } from '@/hooks/useWalletConnect';
+import {
+  PAIRING_TIMEOUT_MS,
+  WalletConnectContextType,
+  WalletConnectProvider,
+} from './WalletConnectContext';
 
 i18n.loadAndActivate({ locale: 'en-US', messages: {} });
 
@@ -50,6 +55,8 @@ const wc = vi.hoisted(() => {
 });
 
 const host = vi.hoisted(() => ({
+  init: (): Promise<unknown> => Promise.resolve(wc.client),
+  toastSuccess: vi.fn(),
   fingerprint: 1 as number | null,
   network: 'testnet',
   addError: vi.fn(),
@@ -63,7 +70,7 @@ const host = vi.hoisted(() => ({
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
-  default: { init: () => Promise.resolve(wc.client) },
+  default: { init: () => host.init() },
 }));
 
 vi.mock('@/bindings', () => ({
@@ -111,6 +118,8 @@ vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ requestUserAttention: host.attention }),
   UserAttentionType: { Critical: 1 },
 }));
+
+vi.mock('react-toastify', () => ({ toast: { success: host.toastSuccess } }));
 
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
 
@@ -186,15 +195,25 @@ function responses() {
   );
 }
 
-async function renderProvider() {
+let context: WalletConnectContextType;
+
+function Consumer() {
+  context = useWalletConnect();
+  return null;
+}
+
+function renderConsumer() {
   render(
     <I18nProvider i18n={i18n}>
       <WalletConnectProvider>
-        <div />
+        <Consumer />
       </WalletConnectProvider>
     </I18nProvider>,
   );
+}
 
+async function renderProvider() {
+  renderConsumer();
   await waitFor(() => expect(wc.handlers.get('session_request')?.size).toBe(1));
 }
 
@@ -204,6 +223,7 @@ beforeEach(() => {
     namespaces: { chia: { accounts: ['chia:testnet:1'] } },
     peer: { metadata: { name: 'Test dApp' } },
   });
+  host.init = () => Promise.resolve(wc.client);
   host.fingerprint = 1;
   host.network = 'testnet';
   host.walletError = null;
@@ -664,6 +684,141 @@ describe('WalletConnectProvider proposals', () => {
         reason: { code: 4001, message: 'relay down' },
       }),
     );
+  });
+});
+
+describe('WalletConnectProvider pairing', () => {
+  const SECRET = 'b2'.repeat(32);
+  const URI = `wc:${'a1'.repeat(32)}@2?relay-protocol=irn&symKey=${SECRET}`;
+  const pairFn = wc.client.core.pairing.pair;
+  const reasons = () =>
+    host.addError.mock.calls.map(
+      ([error]) => (error as Error & { reason: string }).reason,
+    );
+
+  // Starts pairing without waiting for it to end
+  async function startPairing(uri = URI) {
+    const ended = vi.fn();
+    await act(async () => {
+      void context.pair(uri).then(ended);
+    });
+    return ended;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('is connecting until the request is answered', async () => {
+    await renderProvider();
+    const ended = await startPairing();
+    expect(pairFn).toHaveBeenCalledExactlyOnceWith({ uri: URI });
+    expect(context.connecting).toBe(true);
+    expect(ended).not.toHaveBeenCalled();
+
+    await emit('session_proposal', proposal());
+    expect(ended).toHaveBeenCalled();
+    expect(wc.client.approve).not.toHaveBeenCalled();
+    expect(context.connecting).toBe(true);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(host.toastSuccess).toHaveBeenCalledTimes(1));
+    expect(context.connecting).toBe(false);
+    expect(host.addError).not.toHaveBeenCalled();
+  });
+
+  it('waits for WalletConnect to start and its events to be handled', async () => {
+    let start: (client: unknown) => void = () => undefined;
+    host.init = () => new Promise((resolve) => (start = resolve));
+    pairFn.mockImplementationOnce(async () => {
+      expect(wc.handlers.get('session_proposal')?.size).toBe(1);
+    });
+    renderConsumer();
+    await startPairing();
+    expect(context.connecting).toBe(true);
+    expect(pairFn).not.toHaveBeenCalled();
+
+    await act(async () => start(wc.client));
+    expect(pairFn).toHaveBeenCalledTimes(1);
+    expect(host.addError).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting when no request arrives, and can pair again', async () => {
+    await renderProvider();
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ended = await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS - 1));
+    expect(ended).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(ended).toHaveBeenCalled();
+    expect(context.connecting).toBe(false);
+    expect(reasons()).toEqual([expect.stringContaining("didn't arrive")]);
+
+    // The first wait's timer doesn't end the second
+    await startPairing();
+    expect(pairFn).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS - 1));
+    expect(context.connecting).toBe(true);
+  });
+
+  it("doesn't pair late, once it has stopped waiting", async () => {
+    let start: (client: unknown) => void = () => undefined;
+    host.init = () => new Promise((resolve) => (start = resolve));
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    renderConsumer();
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS));
+    await act(async () => start(wc.client));
+    expect(pairFn).not.toHaveBeenCalled();
+    expect(host.addError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports no timeout after a request arrived', async () => {
+    await renderProvider();
+    vi.useFakeTimers();
+    await startPairing();
+    await emit('session_proposal', proposal());
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS * 2));
+    expect(host.addError).not.toHaveBeenCalled();
+  });
+
+  it('pairs one at a time, also while a request is shown', async () => {
+    await renderProvider();
+    await startPairing();
+    await startPairing();
+    expect(pairFn).toHaveBeenCalledTimes(1);
+    expect(context.connecting).toBe(true);
+
+    await emit('session_proposal', proposal());
+    await startPairing();
+    expect(pairFn).toHaveBeenCalledTimes(1);
+    expect(reasons()).toEqual([
+      'Sage is already connecting to a site',
+      'Sage is already connecting to a site',
+    ]);
+  });
+
+  it('keeps the URI out of errors and logs, and explains a used one', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await renderProvider();
+    pairFn.mockRejectedValueOnce(
+      new Error(`Missing or invalid. pair() uri: ${URI}`),
+    );
+    await startPairing();
+    pairFn.mockRejectedValueOnce(
+      new Error('Pairing already exists: a1a1. Please try again.'),
+    );
+    await startPairing();
+
+    expect(reasons()).toEqual([
+      'Missing or invalid. pair() uri: …',
+      expect.stringContaining('already used'),
+    ]);
+    expect(context.connecting).toBe(false);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('b2b2');
   });
 });
 

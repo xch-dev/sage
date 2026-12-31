@@ -1,17 +1,21 @@
 import { DEEP_LINK_NAV_STATE } from '@/components/DeepLinkNotice';
 import { useWallet } from '@/contexts/WalletContext';
+import { useWalletConnect } from '@/hooks/useWalletConnect';
 import { supportsSageApps } from '@/lib/apps/platform';
 import { DeepLink, isDeepLink, parseDeepLinkUrl } from '@/lib/deepLink';
 import { offersEnabled } from '@/lib/features';
 import { addressInfo } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavigateFunction, useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { commands, Network } from '../bindings';
 
 // Matches SYSTEM_APP_APP_INSTALL_ID in crates/sage-apps
 const APP_INSTALL_ID = 'app-install';
+
+// How long a site has to leave the user alone after they cancel its connect link
+const CONNECT_COOLDOWN_MS = 10_000;
 
 // Set while the hook is mounted, so scanned and pasted links share its handling
 let queueInAppLinks: ((urls: string[]) => void) | null = null;
@@ -36,8 +40,10 @@ interface PendingLink {
 export function useDeepLink() {
   const navigate = useNavigate();
   const { wallet, isInitialized } = useWallet();
+  const { pair, connecting } = useWalletConnect();
   const [pending, setPending] = useState<PendingLink | null>(null);
   const [linkToConfirm, setLinkToConfirm] = useState<DeepLink | null>(null);
+  const connectCooldownEnd = useRef(0);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -118,19 +124,55 @@ export function useDeepLink() {
       return;
     }
 
+    if (link.action === 'connect') {
+      if (link.expiresAt !== undefined && link.expiresAt <= Date.now()) {
+        toast.error(
+          t`This connection link has expired. Get a new one from the site`,
+          { toastId: 'connect-expired' },
+        );
+        return;
+      }
+      if (connecting) {
+        toast.info(t`Sage is already connecting to a site`, {
+          toastId: 'connect-busy',
+        });
+        return;
+      }
+      // Each link that arrives too soon restarts the wait, so a page that
+      // keeps opening them can't keep asking
+      if (external && !confirmed && Date.now() < connectCooldownEnd.current) {
+        connectCooldownEnd.current = Date.now() + CONNECT_COOLDOWN_MS;
+        toast.info(
+          t`You just canceled a connection link. Wait 10 seconds, then retry`,
+          { toastId: 'connect-cooldown' },
+        );
+        return;
+      }
+    }
+
     if (confirmed || (!external && isExpectedHere(link))) {
-      openDeepLink(link, navigate);
+      if (link.action === 'connect') connectToSite(link.uri, pair);
+      else openDeepLink(link, navigate);
     } else if (linkToConfirm) {
       // Swapping it would let one link collect the answer meant for another
       if (JSON.stringify(link) !== JSON.stringify(linkToConfirm)) {
         toast.info(
           t`Another link was ignored. Answer the first one, then retry`,
+          { toastId: 'link-ignored' },
         );
       }
     } else {
       setLinkToConfirm(link);
     }
-  }, [pending, isInitialized, wallet, navigate, linkToConfirm]);
+  }, [
+    pending,
+    isInitialized,
+    wallet,
+    navigate,
+    linkToConfirm,
+    pair,
+    connecting,
+  ]);
 
   return {
     linkToConfirm,
@@ -141,7 +183,12 @@ export function useDeepLink() {
         setPending({ link: linkToConfirm, external: false, confirmed: true });
       }
     },
-    dismissLink: () => setLinkToConfirm(null),
+    dismissLink: () => {
+      if (linkToConfirm?.action === 'connect') {
+        connectCooldownEnd.current = Date.now() + CONNECT_COOLDOWN_MS;
+      }
+      setLinkToConfirm(null);
+    },
   };
 }
 
@@ -150,11 +197,25 @@ function isExpectedHere(link: DeepLink) {
   const page = window.location.hash.slice(1);
   return (
     (link.action === 'send' && page.startsWith('/wallet/send')) ||
-    (link.action === 'take_offer' && page.startsWith('/offers'))
+    (link.action === 'take_offer' && page.startsWith('/offers')) ||
+    (link.action === 'connect' && page.startsWith('/settings/connections'))
   );
 }
 
-async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {
+/** Starts pairing. The site still needs approval in the connection dialog. */
+async function connectToSite(
+  uri: string,
+  pair: (uri: string) => Promise<void>,
+) {
+  const toastId = toast.loading(t`Waiting for the site's connection request`);
+  await pair(uri);
+  toast.dismiss(toastId);
+}
+
+async function openDeepLink(
+  link: Exclude<DeepLink, { action: 'connect' }>,
+  navigate: NavigateFunction,
+) {
   if (link.action === 'install_app') {
     // The installer is a modal shown over the apps launchpad. Only the URL
     // field is prefilled; nothing is fetched until the user asks to review it.
@@ -246,9 +307,13 @@ async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {
 const HANDLED_KEY = 'sage-deep-link-handled';
 
 // Records `urls` as the latest link this webview handled, returning whether it
-// already was. Session storage survives a reload but not an app restart.
+// already was. Session storage survives a reload but not an app restart. The key
+// in a connect link is a secret, so it's left out.
 function wasHandled(urls: string[]) {
-  const value = JSON.stringify(urls);
+  const value = JSON.stringify(urls).replace(
+    /(symKey(?:=|%3D))[0-9a-f]+/gi,
+    '$1',
+  );
   try {
     if (sessionStorage.getItem(HANDLED_KEY) === value) return true;
     sessionStorage.setItem(HANDLED_KEY, value);

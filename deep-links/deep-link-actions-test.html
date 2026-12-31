@@ -199,6 +199,10 @@
           />
         </div>
         <div>
+          <label for="g-wc">WalletConnect URI from a site (wc:…@2?…)</label>
+          <input id="g-wc" placeholder="Empty uses a made-up one" />
+        </div>
+        <div>
           <label for="g-prefix">Prefix</label>
           <select id="g-prefix">
             <option value="sage:">sage:</option>
@@ -221,6 +225,17 @@
     <section>
       <h2>install_app</h2>
       <table id="t-install_app"></table>
+    </section>
+
+    <section>
+      <h2>connect</h2>
+      <p class="note">
+        To connect for real, copy the URI from a site's WalletConnect dialog
+        into the field above. The site must support Chia. Links with the made-up
+        URI ask first, then report that no request arrived after 30 seconds.
+        After a cancel, wait 10 seconds before the next one.
+      </p>
+      <table id="t-connect"></table>
     </section>
 
     <section>
@@ -261,8 +276,16 @@ memos=test memo</textarea>
         offer: $('g-offer').value.trim(),
         offerUrl: $('g-offer-url').value.trim(),
         asset: $('g-asset').value.trim(),
+        wc: $('g-wc').value.trim() || madeUpUri,
         prefix: $('g-prefix').value,
       });
+
+      // Well-formed, but no site is behind it
+      const randomHex = () =>
+        [...crypto.getRandomValues(new Uint8Array(32))]
+          .map((byte) => byte.toString(16).padStart(2, '0'))
+          .join('');
+      const madeUpUri = `wc:${randomHex()}@2?relay-protocol=irn&symKey=${randomHex()}`;
 
       // Builds a link from ordered [key, value] pairs; values are always
       // percent-encoded so only the separators are structural.
@@ -611,6 +634,53 @@ memos=test memo</textarea>
             ERR,
             'Invalid deep link',
           ],
+        ],
+        connect: (v) => [
+          [
+            'Pairing URI',
+            link('connect', [['uri', v.wc]]),
+            OK,
+            "The site's connection request",
+          ],
+          [
+            'Expired',
+            link('connect', [
+              ['uri', `${madeUpUri}&expiryTimestamp=1700000000`],
+            ]),
+            ERR,
+            'Toast: the link has expired',
+          ],
+          [
+            'URI not encoded',
+            link('connect', [['uri', v.wc]], { raw: true }),
+            ERR,
+            'Invalid deep link',
+          ],
+          [
+            'WalletConnect v1',
+            link('connect', [['uri', madeUpUri.replace('@2', '@1')]]),
+            ERR,
+            'Invalid deep link',
+          ],
+          [
+            'No key',
+            link('connect', [['uri', madeUpUri.replace(/&symKey=.*/, '')]]),
+            ERR,
+            'Invalid deep link',
+          ],
+          [
+            'Not a pairing URI',
+            link('connect', [['uri', 'https://example.com']]),
+            ERR,
+            'Invalid deep link',
+          ],
+          [
+            'Too long',
+            link('connect', [['uri', `${madeUpUri}&x=${'a'.repeat(2048)}`]]),
+            ERR,
+            'Invalid deep link',
+          ],
+          ['Missing uri', link('connect', []), ERR, 'Invalid deep link'],
         ],
         protocol: (v) => [
           [

@@ -95,9 +95,45 @@ Opens the Apps page with the installer showing and the URL field prefilled. Noth
 sage:install_app?url=https://xch.place
 ```
 
+### `connect`: connect a site with WalletConnect
+
+```
+sage:connect?uri=<percent-encoded wc: URI>
+```
+
+Starts pairing with a site, for an "Open in Sage" button beside its WalletConnect QR code. Sage asks "Open this link?" first, and nothing reaches WalletConnect until the user agrees. The site's request then opens Sage's usual connection dialog, which shows who is asking. The site gets no access unless the user approves that too.
+
+| Parameter | Required | Description                                                                |
+| --------- | -------- | -------------------------------------------------------------------------- |
+| `uri`     | Yes      | A WalletConnect v2 pairing URI, percent-encoded, at most 2,048 characters. |
+
+The URI must have the form `wc:<topic>@2?relay-protocol=irn&symKey=<key>`, where the topic and key are 64 lowercase hex digits each. `expiryTimestamp` is optional, and other parameters are ignored. It has its own `?` and `&`, so it must be encoded as a whole, or the link is invalid:
+
+```js
+const { uri } = await signClient.connect({ optionalNamespaces });
+link.href = `sage:connect?uri=${encodeURIComponent(uri)}`;
+```
+
+```html
+<a
+  href="sage:connect?uri=wc%3A7f6e...%402%3Frelay-protocol%3Dirn%26symKey%3D587d..."
+  >Open in Sage</a
+>
+```
+
+The URI holds a secret, so Sage doesn't show it. Sage doesn't register the `wc:` scheme, which several wallets can claim.
+
+| Case                                            | What the user sees                                                                               |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `expiryTimestamp` has passed                    | `This connection link has expired. Get a new one from the site`                                  |
+| Another connection is in progress               | `Sage is already connecting to a site`                                                           |
+| Within 10 seconds of canceling a `connect` link | `You just canceled a connection link. Wait 10 seconds, then retry`. Each link restarts the wait. |
+| The URI was already used to connect             | An error asking for a new link                                                                   |
+| No request arrives within 30 seconds            | An error saying so, and Sage stops waiting                                                       |
+
 ## Links inside Sage
 
-- **Confirmation:** a link from outside Sage, such as from a web page, shows its address, offer or app and asks "Open this link?" first. A second link that arrives meanwhile is ignored. Opening it replaces the current page, and an offer can load images from addresses its maker chose, which reveals the user's IP address. A link scanned or pasted in Sage opens straight away if it's what the page is for: a `send` link on the send page, or a `take_offer` link on the offers pages. Any other asks too.
+- **Confirmation:** a link from outside Sage, such as from a web page, shows its address, offer or app (but not a `connect` link's secret) and asks "Open this link?" first. A second link that arrives meanwhile is ignored. Opening any but a `connect` link replaces the current page, and an offer can load images from addresses its maker chose, which reveals the user's IP address. A link scanned or pasted in Sage opens straight away if it's what the page is for: a `send` link on the send page, a `take_offer` link on the offers pages, or a `connect` link in the connection settings. Any other asks too.
 - **Notice:** pages opened by a `send` or `take_offer` link show an "Opened from a link" notice, so prefilled details aren't mistaken for the user's own.
 - **Scanning and pasting:** a `sage:` link scanned from a QR code, read from an image, or pasted with a field's paste button is handled like any other link, rather than being put into the field. That lets one QR code work with a phone camera and with Sage's own scanner.
 - **Copy Sage link:** the Receive dialog has a "Copy Sage link" button that builds `sage:send?address=<receive address>` (plus `asset_id` for a CAT). The saved-offer menu has "Copy Sage link" for `sage:take_offer?offer=...`, disabled when the offer is too large for a link.
