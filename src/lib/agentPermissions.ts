@@ -3,6 +3,7 @@ import type {
   AgentApprovalBody,
   AgentCapabilityGroup,
   AgentCapabilityView,
+  AgentLauncherCommand,
   Capability,
   WalletScope,
 } from '@/bindings';
@@ -163,6 +164,24 @@ export const MIN_AGENT_PORT = 1024;
 
 /** Where Codex looks for the token, since it can't be passed to its setup command. */
 export const AGENT_TOKEN_VARIABLE = 'SAGE_AGENT_TOKEN';
+
+// The Claude Desktop config, which starts Sage as a program instead of connecting to a port.
+export function claudeDesktopConfig(
+  token: string,
+  launcher: AgentLauncherCommand,
+): string {
+  const env: Record<string, string> = { [AGENT_TOKEN_VARIABLE]: token };
+  if (launcher.root !== null) env.SAGE_ROOT = launcher.root;
+  return JSON.stringify(
+    {
+      mcpServers: {
+        sage: { command: launcher.command, args: launcher.args, env },
+      },
+    },
+    null,
+    2,
+  );
+}
 
 export interface McpClientSnippets {
   claudeCode: string;

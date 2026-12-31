@@ -51,6 +51,30 @@ Other MCP clients (JSON config):
 }
 ```
 
+Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. In Claude Desktop, open **Settings → Developer → Edit Config**, add this to the config file, and restart Claude Desktop. If the file already has `mcpServers`, add only the `sage` entry to it. Sage fills in the real path and token:
+
+```json
+{
+  "mcpServers": {
+    "sage": {
+      "command": "/Applications/Sage.app/Contents/MacOS/sage-tauri",
+      "args": ["--mcp"],
+      "env": { "SAGE_AGENT_TOKEN": "<token>" }
+    }
+  }
+}
+```
+
+## The launcher
+
+The launcher opens no window or wallet. It passes calls to the Sage that's already open, so open Sage and start the agent server as usual. Until then, each call says that Sage couldn't be reached, and works once it can. Permissions, approvals, pausing and revoking work the same as over HTTP.
+
+It doesn't use the port. It connects through a socket in Sage's data directory (`agents.sock`) on macOS and Linux, or a named pipe on Windows. Sage proves that it knows the agent before the launcher proves that it has the token, so another program that takes Sage's place gets neither the token nor the call.
+
+- Any MCP client that starts its servers as programs can use it, with the same command and `SAGE_AGENT_TOKEN`.
+- If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT.
+- If you move Sage, change the path in the client.
+
 ## Tools
 
 An agent has the same wallet functions as Sage apps, except the secret key, which agents can never get.
@@ -119,7 +143,7 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 **An agent that can run commands as your OS user can do anything you can.** That includes reading Sage's RPC certificate while the RPC server is enabled, which bypasses agent permissions and approvals. The certificate gives the access chosen under **RPC Server → Access**. With full access, which is the default, the agent can send without asking you. Limiting it doesn't stop software running as your user, which can change Sage's settings files.
 
 - Run such agents sandboxed, or as a different OS user.
-- Keep Sage and its agent server running while your agents are. An agent's client doesn't check who answers on Sage's port, so while the server is stopped, or after you change its port, another program on your computer could listen on the port they use and receive the token. If that may have happened, or Sage says another program is using the port, rotate your tokens.
+- Keep Sage and its agent server running while agents that connect over HTTP are. Such an agent's client doesn't check who answers on Sage's port, so while the server is stopped, or after you change its port, another program on your computer could listen on the port they use and receive the token. The launcher does check. If that may have happened, or Sage says another program is using the port, rotate your tokens.
 - Keep the RPC server off while using agents. The Agents settings show a warning whenever the RPC server is running.
 - Add one agent for each client. Clients that share a token share its requests, results and limits.
 - Treat tokens like passwords. Rotate one that may have leaked, and revoke any agent you no longer use.

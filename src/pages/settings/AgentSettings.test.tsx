@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentServerStatus, RpcStatus } from '../../bindings';
@@ -15,6 +16,7 @@ import { AgentSettings } from './AgentSettings';
 
 const commands = vi.hoisted(() => ({
   agentsGetServerStatus: vi.fn(),
+  agentsGetLauncherCommand: vi.fn(),
   agentsStartServer: vi.fn(),
   agentsStopServer: vi.fn(),
   agentsSetRunOnStartup: vi.fn(),
@@ -85,6 +87,11 @@ function serverStatus(changes: Partial<AgentServerStatus> = {}) {
 beforeEach(() => {
   promptIfEnabled.mockResolvedValue(true);
   serverStatus();
+  commands.agentsGetLauncherCommand.mockResolvedValue({
+    command: '/Applications/Sage.app/Contents/MacOS/sage-tauri',
+    args: ['--mcp'],
+    root: null,
+  });
   commands.agentsListCapabilities.mockResolvedValue([]);
   commands.agentsListAgents.mockResolvedValue([
     {
@@ -455,5 +462,82 @@ describe('AgentSettings', () => {
     expect(writeText.mock.lastCall?.[0]).toMatch(
       /SAGE_AGENT_TOKEN="sage_agent_new"\ncodex mcp add sage /,
     );
+  });
+
+  async function showSetup() {
+    commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    await screen.findByRole('heading', { name: 'Connect Trading bot' });
+  }
+
+  it('sets Claude Desktop up to start Sage, whatever the port', async () => {
+    serverStatus({ port: 9300 });
+    await showSetup();
+    expect(screen.getByText(/moves from port 9258 to 9300/)).toBeDefined();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Claude Desktop' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy config' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    expect(JSON.parse(writeText.mock.lastCall?.[0]).mcpServers.sage).toEqual({
+      command: '/Applications/Sage.app/Contents/MacOS/sage-tauri',
+      args: ['--mcp'],
+      env: { SAGE_AGENT_TOKEN: 'sage_agent_new' },
+    });
+    expect(screen.queryByText(/moves from port/)).toBeNull();
+  });
+
+  it('says why Claude Desktop cannot start Sage', async () => {
+    commands.agentsGetLauncherCommand.mockRejectedValue({
+      kind: 'internal',
+      reason: 'Move Sage first.',
+    });
+    await showSetup();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Claude Desktop' }));
+    expect(await screen.findByText('Move Sage first.')).toBeDefined();
+  });
+
+  it('offers to run on startup with a new token, and keeps the switch once on', async () => {
+    serverStatus({ runOnStartup: false });
+    await showSetup();
+    const dialog = within(screen.getByRole('dialog'));
+    const startup = dialog.getByRole('switch', { name: 'Run on startup' });
+    expect(startup.getAttribute('aria-checked')).toBe('false');
+
+    serverStatus({ runOnStartup: true });
+    fireEvent.click(startup);
+    await waitFor(() =>
+      expect(startup.getAttribute('aria-checked')).toBe('true'),
+    );
+    expect(commands.agentsSetRunOnStartup).toHaveBeenCalledExactlyOnceWith(
+      true,
+    );
+    expect(commands.agentsStartServer).not.toHaveBeenCalled();
+  });
+
+  it('does not offer run on startup when it is already on', async () => {
+    await showSetup();
+    expect(
+      within(screen.getByRole('dialog')).queryByRole('switch', {
+        name: 'Run on startup',
+      }),
+    ).toBeNull();
+  });
+
+  it('shows an agent named after Claude Desktop its setup first', async () => {
+    const [agent] = await commands.agentsListAgents();
+    commands.agentsListAgents.mockResolvedValue([
+      { ...agent, name: 'Claude Desktop' },
+    ]);
+    commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    const tab = await screen.findByRole('tab', { name: 'Claude Desktop' });
+    expect(tab.getAttribute('aria-selected')).toBe('true');
   });
 });

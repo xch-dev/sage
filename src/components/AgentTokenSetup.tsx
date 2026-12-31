@@ -1,12 +1,15 @@
+import { AgentLauncherCommand, commands } from '@/bindings';
 import { CopyBox } from '@/components/CopyBox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useErrors } from '@/hooks/useErrors';
 import {
   AGENT_TOKEN_VARIABLE,
+  claudeDesktopConfig,
   mcpClientSnippets,
 } from '@/lib/agentPermissions';
 import { t } from '@lingui/core/macro';
@@ -22,6 +25,10 @@ interface AgentTokenSetupProps {
   runningPort: number | null;
   /** The port the server uses the next time it starts. */
   savedPort: number;
+  runOnStartup: boolean;
+  onRunOnStartupChange: (runOnStartup: boolean) => void;
+  /** Whether the server's settings can't be changed now. */
+  serverLocked: boolean;
   /** Picks the client to show first. */
   agentName: string;
   /** Whether the token replaces one that a client is already set up with. */
@@ -33,6 +40,9 @@ export function AgentTokenSetup({
   token,
   runningPort,
   savedPort,
+  runOnStartup,
+  onRunOnStartupChange,
+  serverLocked,
   agentName,
   replaced,
 }: AgentTokenSetupProps) {
@@ -41,6 +51,19 @@ export function AgentTokenSetup({
     replaced,
     windows: platform() === 'windows',
   });
+
+  const [client, setClient] = useState(() => initialClient(agentName));
+  const [launcher, setLauncher] = useState<AgentLauncherCommand | null>(null);
+  const [launcherError, setLauncherError] = useState<string | null>(null);
+  useEffect(() => {
+    commands
+      .agentsGetLauncherCommand()
+      .then(setLauncher)
+      .catch((error: CustomError) => setLauncherError(error.reason));
+  }, []);
+
+  // Offered only if it was off at first, so that the switch stays after it's turned on.
+  const offerStartup = useRef(!runOnStartup).current;
 
   // Otherwise focus lands on Done or Close, where a stray Enter would lose the token.
   const tabs = useRef<HTMLDivElement>(null);
@@ -62,7 +85,7 @@ export function AgentTokenSetup({
           </AlertDescription>
         </Alert>
       )}
-      {savedPort !== port && (
+      {client !== 'claude-desktop' && savedPort !== port && (
         <Alert variant='warning'>
           <AlertDescription>
             <Trans>
@@ -73,13 +96,35 @@ export function AgentTokenSetup({
           </AlertDescription>
         </Alert>
       )}
-      <Tabs defaultValue={/codex/i.test(agentName) ? 'codex' : 'claude-code'}>
+      {offerStartup && (
+        <div className='flex items-center justify-between gap-4 rounded-md border p-3'>
+          <div className='space-y-1'>
+            <Label htmlFor='agent-run-on-startup'>
+              <Trans>Run on startup</Trans>
+            </Label>
+            <div className='text-sm text-muted-foreground'>
+              <Trans>
+                Start the agent server whenever Sage opens, so that agents can
+                connect without you starting it each time.
+              </Trans>
+            </div>
+          </div>
+          <Switch
+            id='agent-run-on-startup'
+            checked={runOnStartup}
+            disabled={serverLocked}
+            onCheckedChange={onRunOnStartupChange}
+          />
+        </div>
+      )}
+      <Tabs value={client} onValueChange={setClient}>
         <TabsList
           ref={tabs}
           aria-label={t`Client`}
-          className='grid w-full grid-cols-3'
+          className='grid h-auto w-full grid-cols-2 sm:grid-cols-4'
         >
           <TabsTrigger value='claude-code'>Claude Code</TabsTrigger>
+          <TabsTrigger value='claude-desktop'>Claude Desktop</TabsTrigger>
           <TabsTrigger value='codex'>Codex</TabsTrigger>
           <TabsTrigger value='other'>
             <Trans>Other</Trans>
@@ -94,6 +139,41 @@ export function AgentTokenSetup({
             value={snippets.claudeCode}
             copyLabel={replaced ? t`Copy commands` : t`Copy command`}
           />
+        </TabsContent>
+        <TabsContent value='claude-desktop' className='mt-4'>
+          {launcher && (
+            <Snippet
+              intro={
+                replaced ? (
+                  <Trans>
+                    In Claude Desktop, open Settings → Developer → Edit Config.
+                    Replace the sage entry in the config file with this one, and
+                    keep the rest.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    In Claude Desktop, open Settings → Developer → Edit Config.
+                    Add this to the config file. If it already has mcpServers,
+                    add only the sage entry to it.
+                  </Trans>
+                )
+              }
+              value={claudeDesktopConfig(token, launcher)}
+              copyLabel={t`Copy config`}
+              note={
+                <Trans>
+                  Then quit Claude Desktop and open it again. It starts Sage in
+                  the background to connect, but you still need to open Sage
+                  yourself.
+                </Trans>
+              }
+            />
+          )}
+          {launcherError && (
+            <Alert variant='warning'>
+              <AlertDescription>{launcherError}</AlertDescription>
+            </Alert>
+          )}
         </TabsContent>
         <TabsContent value='codex' className='mt-4'>
           <Snippet
@@ -115,8 +195,10 @@ export function AgentTokenSetup({
           <Snippet
             intro={
               <Trans>
-                Add this to the MCP settings of your client. Some clients use
-                different names for these fields.
+                For clients that connect to a URL. Add this to your
+                client&apos;s MCP settings. Some clients use different names for
+                these fields. If yours starts its servers as programs instead,
+                use the config under Claude Desktop.
               </Trans>
             }
             value={snippets.json}
@@ -133,6 +215,11 @@ export function AgentTokenSetup({
       </div>
     </div>
   );
+}
+
+function initialClient(agentName: string) {
+  if (/codex/i.test(agentName)) return 'codex';
+  return /desktop/i.test(agentName) ? 'claude-desktop' : 'claude-code';
 }
 
 interface SnippetProps {

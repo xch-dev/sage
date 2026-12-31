@@ -138,6 +138,12 @@ function appsCommand(cmd: string, args: Record<string, unknown>): unknown {
         error: null,
         available: true,
       };
+    case 'agents_get_launcher_command':
+      return {
+        command: '/Applications/Sage.app/Contents/MacOS/sage-tauri',
+        args: ['--mcp'],
+        root: null,
+      };
     case 'agents_list_approvals':
       agentRequests = agentRequests.filter(
         (request) => request.expiresAtMs > Date.now(),
