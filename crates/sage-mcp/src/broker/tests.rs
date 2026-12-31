@@ -549,6 +549,15 @@ async fn an_approved_call_that_has_not_started_can_be_cancelled() {
 }
 
 #[tokio::test]
+async fn a_send_nobody_approved_is_not_said_to_be_sent_when_stopping() {
+    let f = Fixture::new().await;
+    let id = f.ask("send_xch", &send("1")).await;
+    // As for one that arrives just as the server stops, too late to be closed.
+    f.broker.0.serving.store(false, Ordering::SeqCst);
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+}
+
+#[tokio::test]
 async fn stopping_answers_for_an_approved_call_that_is_still_running() {
     let f = Fixture::new().await;
     for (tool, arguments, decision, warns) in [

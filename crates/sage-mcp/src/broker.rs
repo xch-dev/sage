@@ -795,11 +795,11 @@ impl AgentBroker {
                 if record.is_finished() {
                     break;
                 }
-                // It was already approved, so it may still finish. The agent hears that now, since
-                // its connection is about to close.
+                // Answered now, since the connection is about to close. An approved one may still finish.
                 if !self.0.serving.load(Ordering::SeqCst) {
                     let mut error = CloseReason::ServerOff.error();
-                    if sends(record.identity.tool) {
+                    let approved = matches!(record.progress, Progress::Running { .. });
+                    if approved && sends(record.identity.tool) {
                         error.add(MAY_HAVE_BEEN_SENT);
                     }
                     return Err(error);
