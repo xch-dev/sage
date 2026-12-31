@@ -54,12 +54,12 @@ Give an agent a level, or choose its permissions individually. You can't combine
 
 | Level     | What the agent can do                                                                                    |
 | --------- | -------------------------------------------------------------------------------------------------------- |
-| Read only | Read balances, coins, transactions, public keys, known handles and the address book                      |
+| Read only | Read balances, coins, transactions, public keys, saved token names, known handles and the address book   |
 | Transact  | Everything in Read only, plus send, sign, make offers, broadcast signed transactions and look up handles |
 
 - **An agent with a level can't ask for more.** Only you can change its access. `request_permissions` is refused, and so is a request you approve after setting the level.
 - **Transact still asks you.** You approve each send, signature and offer, as with individual permissions. Looking up a handle online and broadcasting a transaction that is already signed don't ask.
-- **A level doesn't gain new ways to act by itself.** If a later version of Sage adds one to Transact, an existing agent gets it only when you save the agent again. New functions that only read are added right away.
+- **A level doesn't gain new ways to act by itself.** If a later version of Sage adds one to Transact, an existing agent gets it only when you save the agent again. New functions that only read are added right away. One exception: partial offers use the same permission as other offers, so an agent that could already make offers can make those too, without you saving it again. You approve each one.
 
 With **Choose individually**, you tick each capability and choose whether the agent **can ask for more permissions**. You approve each request, so this starts on. Switching from a level starts with what the level allowed. Agents from before levels existed keep their individual permissions.
 
@@ -67,23 +67,24 @@ With **Choose individually**, you tick each capability and choose whether the ag
 
 An agent has the same wallet functions as Sage apps, except the secret key, which agents can never get.
 
-| Tool                                                              | What it does                                                     |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `get_permissions`                                                 | What this agent may do, its level, and whether it can ask        |
-| `request_permissions`                                             | Ask you for more permissions                                     |
-| `get_network`                                                     | The network Sage uses                                            |
-| `get_request_result`                                              | The result of a request that had to wait                         |
-| `get_wallet`, `get_sync_status`, `get_version`                    | The current wallet, its sync status, Sage's version              |
-| `get_token`, `get_asset_balance`                                  | An asset's details and balance                                   |
-| `get_coins`, `get_coins_by_ids`, `get_asset_coins`                | Coins in the wallet                                              |
-| `get_spendable_coin_count`, `filter_unlocked_coins`               | Which coins can be spent                                         |
-| `get_transactions`, `get_transaction`, `get_pending_transactions` | Transactions                                                     |
-| `get_public_keys`, `get_derivations`, `check_address`             | The wallet's keys and addresses                                  |
-| `get_contacts`, `lookup_address_contacts`                         | The address book                                                 |
-| `get_handles`, `lookup_address_handles`                           | XCHandles handles Sage already verified                          |
-| `get_xch_usd_price`, `resolve_handle`, `get_handle`               | Look something up online                                         |
-| `send_xch`, `sign_message`, `sign_coin_spends`, `create_offer`    | Act on the wallet. **You approve each one**                      |
-| `send_transaction`                                                | Broadcast a transaction that is already signed. You aren't asked |
+| Tool                                                                                   | What it does                                                          |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `get_permissions`                                                                      | What this agent may do, its level, and whether it can ask             |
+| `request_permissions`                                                                  | Ask you for more permissions                                          |
+| `get_network`                                                                          | The network Sage uses                                                 |
+| `get_request_result`                                                                   | The result of a request that had to wait                              |
+| `get_wallet`, `get_sync_status`, `get_version`                                         | The current wallet, its sync status, Sage's version                   |
+| `get_token`, `get_asset_balance`                                                       | An asset's details and balance                                        |
+| `get_token_names`                                                                      | Names and tickers saved for tokens, with your edits and hidden tokens |
+| `get_coins`, `get_coins_by_ids`, `get_asset_coins`                                     | Coins in the wallet                                                   |
+| `get_spendable_coin_count`, `filter_unlocked_coins`                                    | Which coins can be spent                                              |
+| `get_transactions`, `get_transaction`, `get_pending_transactions`                      | Transactions                                                          |
+| `get_public_keys`, `get_derivations`, `check_address`                                  | The wallet's keys and addresses                                       |
+| `get_contacts`, `lookup_address_contacts`                                              | The address book                                                      |
+| `get_handles`, `lookup_address_handles`                                                | XCHandles handles Sage already verified                               |
+| `get_xch_usd_price`, `resolve_handle`, `get_handle`                                    | Look something up online                                              |
+| `send_xch`, `sign_message`, `sign_coin_spends`, `create_offer`, `create_partial_offer` | Act on the wallet. **You approve each one**                           |
+| `send_transaction`                                                                     | Broadcast a transaction that is already signed. You aren't asked      |
 
 An agent sees every tool, but one it has no permission for fails with `permission_denied`. Agents go through the same permission checks as Sage apps and the RPC server, but each agent's permissions are its own and are stored separately.
 
@@ -93,7 +94,7 @@ An agent sees every tool, but one it has no permission for fails with `permissio
 
 ## Approving requests
 
-When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and what it asks for. For coin spends, it shows the coins that move, but it can't total what leaves your wallet, guarantee that coins end up where it says, or show every condition in the transaction. Coins shown coming to you may not exist, or may be left out when the transaction is sent. Approve coin spends only if you trust the agent and know what the transaction is for. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
+When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and what it asks for. For coin spends, it shows the coins that move, but it can't total what leaves your wallet, guarantee that coins end up where it says, or show every condition in the transaction. Coins shown coming to you may not exist, or may be left out when the transaction is sent. Approve coin spends only if you trust the agent and know what the transaction is for. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee. A partial offer sends a transaction that locks what you offer on chain, until others fill it or you cancel it on the Offers page.
 
 - **Approve** runs a send, signature or offer once. For a permission request, it grants the listed permissions for every wallet and network the agent can use. They stay in effect until you remove them in Settings or revoke the agent. The button stays off for the first second, and until you've scrolled to the end of a long request.
 - **Reject**, or Escape, refuses it.
@@ -122,7 +123,7 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 
 ## Security
 
-**What an agent reads leaves your computer.** The company that runs its AI model usually receives it: balances, addresses, transactions, and the address book, which **Read only** includes. Grant only what the task needs.
+**What an agent reads leaves your computer.** The company that runs its AI model usually receives it: balances, addresses, transactions, token names with your edits, and the address book, which **Read only** includes. Grant only what the task needs.
 
 **An agent can be tricked.** Token names, descriptions, contact notes and handles are text that other people wrote, and some of it may be instructions meant for your agent. That's why you approve each send, signature and offer. Read what the dialog shows, not what the agent told you, and reject anything you didn't expect. `send_transaction` and the online lookups don't ask, so grant them only when needed.
 

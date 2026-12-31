@@ -58,6 +58,8 @@ function recentApprovalText(
       return t`You approved another send for this agent ${ago}.`;
     case 'createOffer':
       return t`You approved another offer for this agent ${ago}.`;
+    case 'createPartialOffer':
+      return t`You approved another partial offer for this agent ${ago}.`;
     default:
       return t`You approved another request like this for this agent ${ago}.`;
   }

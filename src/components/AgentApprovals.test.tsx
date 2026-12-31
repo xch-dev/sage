@@ -257,6 +257,53 @@ describe("an agent's request", () => {
     );
   });
 
+  it('shows what a partial offer needs, and blocks a revocable payment', async () => {
+    const asset = {
+      kind: 'xch',
+      assetId: null,
+      name: 'Testnet Chia',
+      ticker: 'TXCH',
+      precision: 12,
+      precisionKnown: true,
+      impersonatesXch: false,
+      amount: '3',
+      royalty: '0',
+      total: '3',
+    } as const;
+    const summary = {
+      offered: asset,
+      requested: {
+        ...asset,
+        kind: 'cat',
+        assetId: 'c5'.repeat(32),
+        name: 'Spacebucks',
+        ticker: 'SBX',
+        precision: 3,
+        amount: '10',
+        total: '10',
+      },
+      requestedRevocationAddress: null as string | null,
+      smallestFill: '4',
+      requiredFee: null,
+      fee: '0',
+      feeTicker: 'TXCH',
+      feePrecision: 12,
+      expiresAtSecond: null,
+    } as const;
+    await show([request({ body: { kind: 'createPartialOffer', summary } })]);
+    await settle(1100);
+    expect(dialog()?.textContent).toContain('0.004 SBX');
+    expect(dialog()?.textContent).toContain('locks your funds');
+    expect(button('Approve').disabled).toBe(false);
+
+    const revocable = { ...summary, requestedRevocationAddress: 'txch1issuer' };
+    const body = { kind: 'createPartialOffer', summary: revocable } as const;
+    await change([request({ id: 'revocable', body })]);
+    await settle(1100);
+    expect(dialog()?.textContent).toContain('txch1issuer');
+    expect(button('Approve').disabled).toBe(true);
+  });
+
   it('shows why an answer was refused, and keeps waiting', async () => {
     host.resolve.mockRejectedValue({ kind: 'api', reason: 'Not like this' });
     await show([request()]);

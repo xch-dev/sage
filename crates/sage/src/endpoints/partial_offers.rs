@@ -87,7 +87,7 @@ impl Sage {
             .await
     }
 
-    /// App approvals cannot authorize a revocable CAT as payment. A settlement
+    /// App and agent approvals cannot authorize a revocable CAT as payment. A settlement
     /// announcement for such a token does not prove that the maker was paid.
     pub async fn make_app_partial_offer(
         &self,
@@ -184,6 +184,8 @@ impl Sage {
         {
             return Err(Error::RevocableAppPayment);
         }
+        // From here on, never return `InvalidPartialOffer` or `MissingAsset`. Agents take them to
+        // mean that nothing was sent.
         let spend_bundle = self.sign(made.coin_spends, false).await?;
         let transaction_id = spend_bundle.name();
 

@@ -15,9 +15,6 @@ pub enum AccessLevel {
     Transact,
 }
 
-/// Reads that only apps can have, so [`PermissionSet::ReadOnly`] leaves them out. Never add a secret.
-const APP_READS: &[Capability] = &[Capability::WalletGetTokenNames];
-
 /// Never add one that reveals secrets or skips an approval.
 const ACTS: &[Capability] = &[
     Capability::WalletResolveHandle,
@@ -34,7 +31,6 @@ impl AccessLevel {
     /// Includes ones that agents can't be granted, so leave those out for an agent.
     pub fn capabilities(self) -> BTreeSet<Capability> {
         let mut capabilities = PermissionSet::ReadOnly.capabilities();
-        capabilities.extend(APP_READS);
         if self == Self::Transact {
             capabilities.extend(ACTS);
         }

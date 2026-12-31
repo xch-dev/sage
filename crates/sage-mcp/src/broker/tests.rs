@@ -353,6 +353,41 @@ async fn an_offer_the_wallet_cannot_cover_was_not_sent() {
 }
 
 #[tokio::test]
+async fn a_partial_offer_that_expired_while_the_user_decided_was_not_sent() {
+    let f = Fixture::new().await;
+    let expires = unix_timestamp_ms() as u64 / 1000 + 5;
+    let offer = json!({
+        "offerAsset": { "assetId": "cd".repeat(32), "amount": 1 },
+        "requestAsset": { "amount": 1 },
+        "expiresAtSecond": expires,
+    });
+    let id = f.ask("create_partial_offer", &offer).await;
+    while unix_timestamp_ms() as u64 / 1000 < expires {
+        sleep(Duration::from_millis(100)).await;
+    }
+    f.broker.resolve(&id, approve()).unwrap();
+    let error = f.collect(&id).await.unwrap_err();
+    assert_eq!(error.code, "invalid_request", "{error:?}");
+    assert!(error.message.contains("in the past"), "{error:?}");
+    assert!(!error.message.contains("get_transactions"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_partial_offer_of_a_token_the_wallet_lacks_was_not_sent() {
+    let f = Fixture::new().await;
+    let offer = json!({
+        "offerAsset": { "assetId": "cd".repeat(32), "amount": 1 },
+        "requestAsset": { "amount": 1 },
+    });
+    let id = f.ask("create_partial_offer", &offer).await;
+    f.broker.resolve(&id, approve()).unwrap();
+    let error = f.collect(&id).await.unwrap_err();
+    assert_eq!(error.code, "invalid_request", "{error:?}");
+    assert!(error.message.contains("Missing asset"), "{error:?}");
+    assert!(!error.message.contains("get_transactions"), "{error:?}");
+}
+
+#[tokio::test]
 async fn a_failed_send_counts_as_sent() {
     let f = Fixture::new().await;
     let id = f.ask("send_xch", &send("1")).await;
@@ -554,8 +589,13 @@ async fn revoking_or_rotating_stops_an_approved_call_that_has_not_started() {
 #[tokio::test]
 async fn a_lost_send_may_have_been_sent() {
     let f = Fixture::new().await;
+    let partial = json!({
+        "offerAsset": { "amount": 1 },
+        "requestAsset": { "assetId": "ab".repeat(32), "amount": 1 },
+    });
     for (tool, arguments, warns) in [
         ("send_xch", send("1"), true),
+        ("create_partial_offer", partial, true),
         ("sign_message", f.message("hi").await, false),
     ] {
         let id = f.ask(tool, &arguments).await;
@@ -577,7 +617,16 @@ async fn completed_calls_are_retrievable_after_their_deadline() {
         "requestAssets": [],
         "expiresAtSecond": 1_700_000_000,
     });
-    for (name, args) in [("send_xch", send_args), ("create_offer", offer_args)] {
+    let partial_args = json!({
+        "offerAsset": { "amount": 1 },
+        "requestAsset": { "assetId": "ab".repeat(32), "amount": 1 },
+        "expiresAtSecond": 1_700_000_000,
+    });
+    for (name, args) in [
+        ("send_xch", send_args),
+        ("create_offer", offer_args),
+        ("create_partial_offer", partial_args),
+    ] {
         let tool = find(name);
         let source = f.broker.source(&f.me.token_hash);
         let json = args.to_string();
@@ -717,28 +766,49 @@ async fn a_withheld_send_may_have_been_sent() {
     assert!(error.message.contains(MAY_HAVE_BEEN_SENT));
 }
 
-#[tokio::test]
-async fn reopening_the_wallet_closes_handle_approvals_without_a_retry() {
-    let f = Fixture::new().await;
-    let mut args = send("1");
-    args["address"] = json!("@alice");
-    let id = f.ask("send_xch", &args).await;
-    f.sage.write().await.switch_wallet().await.unwrap();
-    assert!(f.waiting().await.is_empty());
-    assert_eq!(f.code(&id).await, "wallet_changed");
+/// Calls whose approval ends with the wallet session.
+fn bound_to_session() -> [(&'static str, Value); 2] {
+    let mut handle = send("1");
+    handle["address"] = json!("@alice");
+    let offer = json!({
+        "offerAsset": { "assetId": "cd".repeat(32), "amount": 10 },
+        "requestAsset": { "amount": 1000 },
+    });
+    [("send_xch", handle), ("create_partial_offer", offer)]
 }
 
 #[tokio::test]
-async fn reopening_the_wallet_does_not_join_a_stale_handle_approval() {
+async fn reopening_the_wallet_closes_session_approvals_without_a_retry() {
     let f = Fixture::new().await;
-    let mut args = send("1");
-    args["address"] = json!("@alice");
-    let first = f.ask("send_xch", &args).await;
-    f.sage.write().await.switch_wallet().await.unwrap();
-    let second = f.ask("send_xch", &args).await;
-    assert_ne!(first, second);
-    assert_eq!(f.code(&first).await, "wallet_changed");
-    assert_eq!(f.waiting().await, [second]);
+    for (tool, args) in bound_to_session() {
+        let id = f.ask(tool, &args).await;
+        f.sage.write().await.switch_wallet().await.unwrap();
+        assert!(f.waiting().await.is_empty(), "{tool}");
+        assert_eq!(f.code(&id).await, "wallet_changed", "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn reopening_the_wallet_does_not_join_a_stale_session_approval() {
+    let f = Fixture::new().await;
+    for (tool, args) in bound_to_session() {
+        let first = f.ask(tool, &args).await;
+        assert_eq!(f.ask(tool, &args).await, first, "{tool}");
+        f.sage.write().await.switch_wallet().await.unwrap();
+        let second = f.ask(tool, &args).await;
+        assert_ne!(first, second, "{tool}");
+        assert_eq!(f.code(&first).await, "wallet_changed", "{tool}");
+        assert_eq!(f.waiting().await, std::slice::from_ref(&second), "{tool}");
+
+        // The new offer belongs to the open session, so approving it isn't refused for that.
+        let (decision, code) = match tool {
+            "send_xch" => (Decision::Reject, "user_denied"),
+            // The wallet doesn't have the token.
+            _ => (approve(), "invalid_request"),
+        };
+        f.broker.resolve(&second, decision).unwrap();
+        assert_eq!(f.code(&second).await, code, "{tool}");
+    }
 }
 
 #[tokio::test]

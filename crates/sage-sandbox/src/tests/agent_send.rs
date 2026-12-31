@@ -1,20 +1,20 @@
-//! An agent's send, from its MCP client to the simulated chain.
+//! An agent's sends and partial offers, from its MCP client to the simulated chain.
 
 use std::sync::Arc;
 
 use reqwest::Client;
 use sage::Sage;
-use sage_api::GetSyncStatus;
+use sage_api::{Amount, GetOffers, GetSyncStatus, OfferRecord, OfferRecordStatus, ViewOffer};
 use sage_auth::{Capability, Gate, WalletScope};
 use sage_mcp::{
-    Agent, AgentBroker, AgentServerSettings, AgentStore, AgentToken, ApprovalHost, Decision,
-    start_agent_server,
+    Agent, AgentBroker, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
+    ApprovalHost, Decision, PendingAgentApproval, start_agent_server,
 };
 use sage_wallet_methods::{WalletApprovalResponse, WalletSendXchApprovalResponse};
 use tokio::sync::RwLock;
 
 use super::*;
-use crate::wallet::start_wallets;
+use crate::wallet::{SandboxWallet, start_wallets};
 
 struct NoHost;
 
@@ -86,62 +86,132 @@ async fn balance(sage: &RwLock<Sage>) -> u64 {
     balance.to_u64().expect("the balance isn't a number")
 }
 
+/// Bob's wallet, and the server of an agent that may use it with one capability.
+struct BobsAgent {
+    alice: SandboxWallet,
+    bob: SandboxWallet,
+    broker: AgentBroker,
+    server: AgentServerHandle,
+    token: String,
+    _sim: PeerSimulator,
+    _dir: TempDir,
+}
+
+impl BobsAgent {
+    async fn start(capability: Capability) -> Result<Self> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = TempDir::new()?;
+        let sim = PeerSimulator::new().await?;
+        let wallets = start_wallets(dir.path(), &sim, "http://127.0.0.1:1").await?;
+        let [alice, bob] = <[_; 2]>::try_from(wallets).expect("expected two wallets");
+
+        let store = AgentStore::open(dir.path()).await?;
+        let enabled = AgentServerSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        store.set_server_settings(enabled).await?;
+        let agent = Agent {
+            id: "agent".to_string(),
+            name: "Agent".to_string(),
+            level: None,
+            capabilities: [capability].into(),
+            wallet_scope: WalletScope::AllWallets,
+            can_request_permissions: false,
+            paused: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_used_at_ms: None,
+        };
+        let token = AgentToken::generate();
+        store.insert_agent(&agent, &token.hash()).await?;
+        let broker = AgentBroker::new(Gate::new(bob.sage.clone()), store, Arc::new(NoHost));
+        let server = start_agent_server(broker.clone(), "1".to_string(), 0).await?;
+        Ok(Self {
+            alice,
+            bob,
+            broker,
+            server,
+            token: token.expose().to_string(),
+            _sim: sim,
+            _dir: dir,
+        })
+    }
+
+    async fn connect(&self) -> Result<Mcp> {
+        Mcp::connect(self.server.port(), &self.token).await
+    }
+
+    /// Makes a call whose connection drops while the user decides.
+    async fn ask(&self, tool: &'static str, arguments: &Value) -> Result<PendingAgentApproval> {
+        let dropped = self.connect().await?;
+        let arguments = arguments.clone();
+        let dropped = tokio::spawn(async move { dropped.call(tool, &arguments).await });
+        let request = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(request) = self.broker.pending().await?.pop() {
+                    return anyhow::Ok(request);
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        dropped.abort();
+        let _ = dropped.await;
+        Ok(request)
+    }
+
+    /// Two sessions that try again at once get the result, and the user isn't asked.
+    async fn retry(&self, tool: &str, arguments: &Value, id: &str, result: &Value) -> Result<()> {
+        let (one, two) = (self.connect().await?, self.connect().await?);
+        let (one, two) = tokio::join!(one.call(tool, arguments), two.call(tool, arguments));
+        for repeated in [one?, two?] {
+            assert_eq!(repeated["repeated"], true, "{repeated}");
+            assert_eq!(repeated["requestId"], json!(id));
+            assert_eq!(repeated["result"], *result);
+        }
+        assert!(self.broker.pending().await?.is_empty());
+        Ok(())
+    }
+
+    async fn result(&self, id: &str) -> Result<Value> {
+        let id = json!({ "requestId": id });
+        let result = self
+            .connect()
+            .await?
+            .call("get_request_result", &id)
+            .await?;
+        assert_eq!(result["status"], Value::Null, "{result}");
+        Ok(result)
+    }
+
+    async fn offers(&self) -> Result<Vec<OfferRecord>> {
+        let sage = self.bob.sage.read().await;
+        Ok(sage.get_offers(GetOffers::default()).await?.offers)
+    }
+}
+
+async fn wait_for_balance(sage: &RwLock<Sage>, mojos: u64) -> Result<()> {
+    let reached = timeout(Duration::from_secs(10), async {
+        while balance(sage).await != mojos {
+            sleep(Duration::from_millis(50)).await;
+        }
+    });
+    if reached.await.is_err() {
+        assert_eq!(balance(sage).await, mojos);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_approved_send_happens_once() -> Result<()> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let dir = TempDir::new()?;
-    let sim = PeerSimulator::new().await?;
-    let wallets = start_wallets(dir.path(), &sim, "http://127.0.0.1:1").await?;
-    let [alice, bob] = &wallets[..] else {
-        panic!("expected two wallets");
-    };
-    let bob_gate = Gate::new(bob.sage.clone());
-
-    let store = AgentStore::open(dir.path()).await?;
-    let enabled = AgentServerSettings {
-        enabled: true,
-        ..Default::default()
-    };
-    store.set_server_settings(enabled).await?;
-    let agent = Agent {
-        id: "agent".to_string(),
-        name: "Agent".to_string(),
-        level: None,
-        capabilities: [Capability::WalletSendXch].into(),
-        wallet_scope: WalletScope::AllWallets,
-        can_request_permissions: false,
-        paused: false,
-        created_at_ms: 1,
-        updated_at_ms: 1,
-        last_used_at_ms: None,
-    };
-    let token = AgentToken::generate();
-    store.insert_agent(&agent, &token.hash()).await?;
-    let broker = AgentBroker::new(bob_gate, store, Arc::new(NoHost));
-    let server = start_agent_server(broker.clone(), "1".to_string(), 0).await?;
-    let (port, token) = (server.port(), token.expose().to_string());
-
+    let agent = BobsAgent::start(Capability::WalletSendXch).await?;
     let send = json!({
-        "address": alice.info.address,
+        "address": agent.alice.info.address,
         "amount": (5 * MOJOS_PER_XCH).to_string(),
         "fee": "0",
     });
-
-    // The connection drops while the user decides.
-    let dropped = Mcp::connect(port, &token).await?;
-    let first = send.clone();
-    let dropped = tokio::spawn(async move { dropped.call("send_xch", &first).await });
-    let request = timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(request) = broker.pending().await?.pop() {
-                return anyhow::Ok(request);
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await??;
-    dropped.abort();
-    let _ = dropped.await;
+    let request = agent.ask("send_xch", &send).await?;
 
     let approve = Decision::Approve {
         response: Some(WalletApprovalResponse::SendXch(
@@ -152,36 +222,125 @@ async fn an_approved_send_happens_once() -> Result<()> {
         )),
         handle_change_acknowledged: false,
     };
-    broker.resolve(&request.id, approve.clone())?;
-    assert!(broker.resolve(&request.id, approve).is_err());
+    agent.broker.resolve(&request.id, approve.clone())?;
+    assert!(agent.broker.resolve(&request.id, approve).is_err());
 
-    // Two sessions that try again get the result, and nothing more is sent.
-    let (one, two) = (
-        Mcp::connect(port, &token).await?,
-        Mcp::connect(port, &token).await?,
-    );
-    let id = json!({ "requestId": request.id });
-    let sent = one.call("get_request_result", &id).await?;
-    assert_eq!(sent["status"], Value::Null, "{sent}");
-    let (first, second) = tokio::join!(one.call("send_xch", &send), two.call("send_xch", &send));
-    for repeated in [first?, second?] {
-        assert_eq!(repeated["repeated"], true, "{repeated}");
-        assert_eq!(repeated["requestId"], json!(request.id));
-        assert_eq!(repeated["result"], sent);
-    }
-    assert!(broker.pending().await?.is_empty());
+    let sent = agent.result(&request.id).await?;
+    agent.retry("send_xch", &send, &request.id, &sent).await?;
 
-    timeout(Duration::from_secs(10), async {
-        while balance(&alice.sage).await != 105 * MOJOS_PER_XCH {
-            sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await?;
+    wait_for_balance(&agent.alice.sage, 105 * MOJOS_PER_XCH).await?;
     // Long enough for a second send to arrive.
     sleep(Duration::from_millis(500)).await;
-    assert_eq!(balance(&alice.sage).await, 105 * MOJOS_PER_XCH);
-    assert_eq!(balance(&bob.sage).await, 95 * MOJOS_PER_XCH);
+    assert_eq!(balance(&agent.alice.sage).await, 105 * MOJOS_PER_XCH);
+    assert_eq!(balance(&agent.bob.sage).await, 95 * MOJOS_PER_XCH);
 
-    server.stop().await;
+    agent.server.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_approved_partial_offer_is_made_once_until_asked_again() -> Result<()> {
+    const TOOL: &str = "create_partial_offer";
+    const FEE: u64 = 1_000_000;
+    const EXPIRES: u64 = 4_000_000_000;
+    let agent = BobsAgent::start(Capability::WalletCreateOffer).await?;
+    let locked = 5 * MOJOS_PER_XCH + FEE;
+
+    // A token both wallets know, so that nothing has to be looked up online.
+    for sage in [&agent.alice.sage, &agent.bob.sage] {
+        let wallet = sage.read().await.wallet()?;
+        let mut token = wallet.db.asset([0; 32].into()).await?.expect("no XCH");
+        token.hash = [0xab; 32].into();
+        wallet.db.insert_asset(token).await?;
+    }
+
+    let token_id = "ab".repeat(32);
+    let offer = json!({
+        "offerAsset": { "amount": (5 * MOJOS_PER_XCH).to_string() },
+        "requestAsset": { "assetId": token_id, "amount": "2000" },
+        "minRequestAmount": "9",
+        "requiredFee": "7",
+        "fee": FEE.to_string(),
+        "expiresAtSecond": EXPIRES,
+    });
+    let approve = || Decision::Approve {
+        response: None,
+        handle_change_acknowledged: false,
+    };
+
+    let request = agent.ask(TOOL, &offer).await?;
+    let shown = serde_json::to_value(&request.body)?;
+    let shown = &shown["summary"];
+    assert_eq!(
+        shown["offered"]["amount"],
+        json!((5 * MOJOS_PER_XCH).to_string())
+    );
+    assert_eq!(shown["requested"]["amount"], json!("2000"));
+    assert_eq!(shown["fee"], json!(FEE.to_string()));
+    assert!(request.earlier.is_none());
+    assert!(agent.offers().await?.is_empty());
+    agent.broker.resolve(&request.id, approve())?;
+    let made = agent.result(&request.id).await?;
+    agent.retry(TOOL, &offer, &request.id, &made).await?;
+
+    // Only the offered amount and the fee leave the wallet, once.
+    wait_for_balance(&agent.bob.sage, 100 * MOJOS_PER_XCH - locked).await?;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(balance(&agent.bob.sage).await, 100 * MOJOS_PER_XCH - locked);
+
+    // What the offer string itself says, as somebody else reads it.
+    let saved = agent.offers().await?;
+    let [saved] = &saved[..] else {
+        panic!("expected one offer: {saved:?}");
+    };
+    assert_eq!(json!(saved.offer_id), made["id"]);
+    assert!(matches!(saved.status, OfferRecordStatus::Active));
+    let offer_string = made["offer"].as_str().expect("no offer").to_string();
+    let alice = agent.alice.sage.read().await;
+    let viewed = alice
+        .view_offer(ViewOffer {
+            offer: offer_string,
+        })
+        .await?;
+    drop(alice);
+    assert!(matches!(viewed.status, OfferRecordStatus::Active));
+    let summary = viewed.offer;
+    let ([maker], [taker]) = (&summary.maker[..], &summary.taker[..]) else {
+        panic!("expected one asset on each side: {summary:?}");
+    };
+    assert_eq!(maker.asset.asset_id, None);
+    assert_eq!(maker.amount.to_u64(), Some(5 * MOJOS_PER_XCH));
+    assert_eq!(taker.asset.asset_id.as_ref(), Some(&token_id));
+    assert_eq!(taker.amount.to_u64(), Some(2000));
+    assert_eq!(summary.expiration_timestamp, Some(EXPIRES));
+    let partial = summary.partial.expect("not a partial offer");
+    let mojos = |amount: Option<Amount>| amount.and_then(|amount| amount.to_u64());
+    assert_eq!(mojos(partial.min_requested_amount), Some(9));
+    assert_eq!(mojos(partial.required_fee), Some(7));
+
+    // Doing it again on purpose takes another approval, and makes another offer.
+    let mut again = offer.clone();
+    again["repeatOf"] = json!(request.id);
+    let repeat = agent.ask(TOOL, &again).await?;
+    assert_ne!(repeat.id, request.id);
+    assert!(repeat.earlier.is_some());
+    assert_eq!(agent.offers().await?.len(), 1);
+    agent.broker.resolve(&repeat.id, approve())?;
+    let second = agent.result(&repeat.id).await?;
+    assert_ne!(second["id"], made["id"]);
+    assert_ne!(second["transactionId"], made["transactionId"]);
+    // A retry of either form gets the second offer.
+    agent.retry(TOOL, &again, &repeat.id, &second).await?;
+    agent.retry(TOOL, &offer, &repeat.id, &second).await?;
+
+    wait_for_balance(&agent.bob.sage, 100 * MOJOS_PER_XCH - 2 * locked).await?;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        balance(&agent.bob.sage).await,
+        100 * MOJOS_PER_XCH - 2 * locked
+    );
+    assert_eq!(agent.offers().await?.len(), 2);
+
+    agent.server.stop().await;
     Ok(())
 }

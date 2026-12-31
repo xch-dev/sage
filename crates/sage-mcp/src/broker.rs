@@ -270,7 +270,7 @@ fn unknown_request() -> ToolError {
 
 /// Whether running the tool can put a transaction on the network.
 fn sends(tool: &str) -> bool {
-    matches!(tool, "send_xch" | "create_offer")
+    matches!(tool, "send_xch" | "create_offer" | "create_partial_offer")
 }
 
 /// Whether a call that ran may have put a transaction on the network although it failed. The other
@@ -356,6 +356,13 @@ fn check_approval(
                 "The handle's address has changed, which has to be confirmed".to_string(),
             ));
         }
+    }
+    if let WalletApprovalBody::CreatePartialOffer { summary } = body
+        && summary.requested_revocation_address.is_some()
+    {
+        return Err(ResolveError::Invalid(
+            "Sage can't verify payment in a revocable token".to_string(),
+        ));
     }
     call.change(tool.name, response)
         .map(|_| ())
@@ -443,8 +450,11 @@ impl AgentBroker {
             }
         };
         // A retry must not join a dialog from a previous wallet session.
-        if matches!(&call, WalletCall::SendXch(_)) {
-            self.close_stale_handles().await;
+        if matches!(
+            &call,
+            WalletCall::SendXch(_) | WalletCall::CreatePartialOffer(_)
+        ) {
+            self.close_stale_sessions().await;
         }
         let (fingerprint, network) = self.open_wallet().await?;
         let identity = Identity {
@@ -703,29 +713,27 @@ impl AgentBroker {
         }
     }
 
-    /// Reopening the same wallet preserves its fingerprint and network, but
-    /// a handle approval still belongs to the original session.
-    async fn close_stale_handles(&self) {
-        let handles: Vec<_> = self
+    /// Reopening the same wallet preserves its fingerprint and network, but approvals of handles
+    /// and partial offers still belong to the original session.
+    async fn close_stale_sessions(&self) {
+        let bound: Vec<_> = self
             .requests()
             .queue
             .iter()
             .filter_map(|pending| {
                 let request = pending.request()?;
-                request.handle_wallet.as_ref()?;
-                Some((pending.data.record_id.clone(), request.clone()))
+                let Work::Call { call, .. } = &pending.data.work else {
+                    return None;
+                };
+                call.needs_same_session(request).then(|| {
+                    let id = pending.data.record_id.clone();
+                    (id, request.clone(), call.clone())
+                })
             })
             .collect();
         let mut stale = Vec::new();
-        for (id, request) in handles {
-            if self
-                .0
-                .gate
-                .lookups()
-                .check_approval_wallet(&request)
-                .await
-                .is_err()
-            {
+        for (id, request, call) in bound {
+            if call.check_wallet(&self.0.gate, &request).await.is_err() {
                 stale.push(id);
             }
         }
@@ -751,7 +759,7 @@ impl AgentBroker {
 
     /// Closes requests that expired, or whose wallet or network isn't in use any more.
     async fn close_stale(&self) {
-        self.close_stale_handles().await;
+        self.close_stale_sessions().await;
         let open = self.open_wallet().await;
         let now_ms = self.now();
         let closed = {

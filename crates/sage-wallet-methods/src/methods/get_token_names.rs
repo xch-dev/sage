@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{CallResult, MethodError, MethodParams, WalletMethod, method_error};
 
@@ -10,7 +11,7 @@ const MAX_TOKEN_IDS: usize = 1000;
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetTokenNames;
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletGetTokenNamesParams {
     /// Up to 1,000 nonzero CAT asset IDs (64 hex digits each) or null for XCH.

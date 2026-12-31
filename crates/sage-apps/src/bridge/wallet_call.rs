@@ -529,13 +529,15 @@ mod tests {
 
     #[tokio::test]
     async fn what_could_not_run_never_reaches_the_user() {
-        let bridge = Bridge::new(&[WalletSendXch, WalletSignMessage]).await;
+        let bridge = Bridge::new(&[WalletSendXch, WalletSignMessage, WalletCreateOffer]).await;
         login(&bridge.state, bridge.first).await;
         let with = |field: &str, value: Value| {
             let mut send = send_to(ADDRESS);
             send[field] = value;
             ("wallet.sendXch", send)
         };
+        let mut expired = partial_request();
+        expired["expiresAtSecond"] = json!(1_700_000_000);
         let mainnet = "xch1a0t57qn6uhe7tzjlxlhwy2qgmuxvvft8gnfzmg5detg0q9f3yc3s2apz0h";
         for (method, params) in [
             with("address", json!("nonsense")),
@@ -547,6 +549,7 @@ mod tests {
                 "wallet.signMessage",
                 json!({ "message": "hi", "publicKey": "a".repeat(95) }),
             ),
+            ("wallet.createPartialOffer", expired),
         ] {
             let error = bridge.try_start(method, &params).await.err();
             let error = error.unwrap_or_else(|| panic!("{params} was shown"));

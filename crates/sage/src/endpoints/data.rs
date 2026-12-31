@@ -279,7 +279,7 @@ impl Sage {
         Ok(GetCoinsResponse { coins, total })
     }
 
-    /// App-only lookup of saved labels. Keep names in request order and never
+    /// Lookup of saved labels for apps and agents. Keep names in request order and never
     /// query a remote catalog or return balances.
     pub async fn get_token_names(
         &self,

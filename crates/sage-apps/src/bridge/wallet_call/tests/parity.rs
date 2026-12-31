@@ -270,11 +270,7 @@ impl Both {
     }
 }
 
-const NOT_FOR_AGENTS: [&str; 3] = [
-    "wallet.getSecretKey",
-    "wallet.getTokenNames",
-    "wallet.createPartialOffer",
-];
+const NOT_FOR_AGENTS: [&str; 1] = ["wallet.getSecretKey"];
 
 fn agent_requests() -> Vec<(&'static str, Value)> {
     direct_requests()
@@ -450,6 +446,58 @@ async fn apps_and_agents_ask_the_user_the_same() {
         // The wallet has no coins to spend, but it can sign.
         assert_eq!(app.is_ok(), name.starts_with("wallet.sign"), "{name}");
     }
+}
+
+/// Agents get the checks that apps got with partial offers.
+#[tokio::test]
+async fn an_agents_partial_offer_stays_bound_to_what_the_user_saw() -> anyhow::Result<()> {
+    const NAME: &str = "wallet.createPartialOffer";
+    let both = Both::new().await;
+    login(&both.bridge.state, both.bridge.first).await;
+    both.grant(NAME, None).await;
+    let wallet = both.bridge.state.read().await.wallet()?;
+    let mut cat = wallet.db.asset([0; 32].into()).await?.unwrap();
+    cat.hash = [0xab; 32].into();
+    let id = cat.hash;
+    let approve = || Decision::Approve {
+        response: None,
+        handle_change_acknowledged: false,
+    };
+    let code = async |call: JoinHandle<Outcome>| call.await.unwrap().unwrap_err().0;
+
+    // Reopening the same wallet starts a new session. Nothing is awaited between that and the
+    // approval, because the broker closes the request as soon as it looks.
+    let (call, asked) = both.ask(NAME, &partial_request()).await;
+    let body = serde_json::to_value(&asked.body)?;
+    assert_eq!(body["summary"]["smallestFill"], "4");
+    let mut sage = both.bridge.state.write().await;
+    sage.logout(Logout {}).await?;
+    let fingerprint = both.bridge.first;
+    sage.login(Login { fingerprint }).await?;
+    drop(sage);
+    both.broker.resolve(&asked.id, approve())?;
+    assert_eq!(code(call).await, "wallet_changed");
+    let wallet = both.bridge.state.read().await.wallet()?;
+
+    // Found to be revocable after the user was asked.
+    let (call, asked) = both.ask(NAME, &partial_request()).await;
+    cat.hidden_puzzle_hash = Some([7; 32].into());
+    wallet.db.insert_asset(cat).await?;
+    both.broker.resolve(&asked.id, approve())?;
+    assert_eq!(code(call).await, "invalid_request");
+
+    // Known to be revocable, so it can only be rejected, even if that's forgotten meanwhile.
+    let mut other = partial_request();
+    other["requestAsset"]["amount"] = json!(11);
+    let (call, asked) = both.ask(NAME, &other).await;
+    let mut tx = wallet.db.tx().await?;
+    tx.update_hidden_puzzle_hash(id, None).await?;
+    tx.commit().await?;
+    let refused = both.broker.resolve(&asked.id, approve()).unwrap_err();
+    assert!(refused.to_string().contains("revocable"), "{refused}");
+    both.broker.resolve(&asked.id, Decision::Reject)?;
+    assert_eq!(code(call).await, "user_denied");
+    Ok(())
 }
 
 #[tokio::test]

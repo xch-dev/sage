@@ -120,7 +120,7 @@ capabilities! {
     WalletGetTokenNames, "wallet.get_token_names", "Read saved token names and tickers", "Look up token names and tickers in the selected wallet, including edits and hidden tokens.", false, false;
     WalletGetAssetCoins, "wallet.get_asset_coins", "Read wallet asset coins", "List spendable XCH, CAT, DID or NFT coins.", false, false;
     WalletFilterUnlockedCoins, "wallet.filter_unlocked_coins", "Filter unlocked wallet coins", "Check which supplied coin IDs are currently spendable.", false, false;
-    WalletCreateOffer, "wallet.create_offer", "Create offers with royalties", "Create offers from the wallet's coins, listed on the Offers page with their coins reserved.", false, true;
+    WalletCreateOffer, "wallet.create_offer", "Create offers with royalties", "Create offers from the wallet's coins, listed on the Offers page with their coins reserved. A partial offer locks its coins on chain until it's filled or cancelled.", false, true;
     WalletSignMessage, "wallet.sign_message", "Sign wallet messages", "Sign a message with a wallet key.", false, true;
     WalletSendTransaction, "wallet.send_transaction", "Broadcast wallet transactions", "Submit an already signed spend bundle to the Chia network.", false, true;
     WalletGetSecretKey, "wallet.get_secret_key", "Read wallet secret key", "Read wallet secrets, including the mnemonic or private key when available.", true, false;
@@ -131,11 +131,7 @@ capabilities! {
 impl Capability {
     /// Whether only apps may hold it. Checked when a grant is saved and again on every use.
     pub fn is_app_only(self) -> bool {
-        self.reveals_secrets()
-            || matches!(
-                self,
-                Self::WalletSendXchAutoSubmit | Self::WalletGetTokenNames
-            )
+        self.reveals_secrets() || self == Self::WalletSendXchAutoSubmit
     }
 
     /// Parses a key, including aliases from older grants.
@@ -289,12 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn only_apps_may_hold_secrets_token_names_and_automatic_sends() {
+    fn only_apps_may_hold_secrets_and_automatic_sends() {
         let app_only: Vec<_> = Capability::ALL.iter().filter(|c| c.is_app_only()).collect();
         assert_eq!(
             app_only,
             [
-                &Capability::WalletGetTokenNames,
                 &Capability::WalletGetSecretKey,
                 &Capability::WalletSendXchAutoSubmit
             ]

@@ -43,6 +43,7 @@ const READS: &[Capability] = &[
     WalletGetNodeInfo,
     WalletGetPublicKeys,
     WalletGetAssetBalance,
+    WalletGetTokenNames,
     WalletGetAssetCoins,
     WalletFilterUnlockedCoins,
 ];
@@ -62,7 +63,10 @@ impl PermissionSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Access, ApprovalRule, CallerId, Policy, operations, policy_for, validate_grant};
+    use crate::{
+        Access, ApprovalRule, CallerId, HOST_OPERATIONS, Policy, operations, policy_for,
+        validate_grant,
+    };
 
     fn policies() -> impl Iterator<Item = &'static Policy> {
         operations().filter_map(|operation| match policy_for(operation) {
@@ -88,6 +92,21 @@ mod tests {
         assert!(!read_only.contains(&WalletPrepareTransactions));
         for policy in policies().filter(|policy| read_only.contains(&policy.capability)) {
             assert!(!policy.signs && !policy.preparable, "{policy:?}");
+        }
+    }
+
+    /// Neither set lets RPC clients do more than the endpoints they had.
+    #[test]
+    fn token_names_have_no_endpoint_and_partial_offers_are_in_no_set() {
+        for operation in operations() {
+            if let Some(Access::Grant(policy)) = policy_for(operation)
+                && policy.capability == WalletGetTokenNames
+            {
+                assert!(HOST_OPERATIONS.contains(&operation), "{operation}");
+            }
+        }
+        for set in PermissionSet::ALL {
+            assert!(!set.capabilities().contains(&WalletCreateOffer));
         }
     }
 

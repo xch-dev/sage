@@ -139,11 +139,7 @@ mod tests {
 
     #[test]
     fn only_apps_can_hold_secrets_and_automatic_sends() {
-        for capability in [
-            WalletGetSecretKey,
-            WalletGetTokenNames,
-            WalletSendXchAutoSubmit,
-        ] {
+        for capability in [WalletGetSecretKey, WalletSendXchAutoSubmit] {
             let granted = BTreeSet::from([capability]);
             for id in [CallerId::App("a".into()), CallerId::Agent("a".into())] {
                 let is_app = matches!(id, CallerId::App(_));
