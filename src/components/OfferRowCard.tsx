@@ -17,6 +17,7 @@ import {
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { CardSize } from '@/hooks/useNftParams';
+import { buildTakeOfferLink } from '@/lib/deepLink';
 import { deleteOffers } from '@/lib/offers';
 import {
   canCancelOffer,
@@ -33,8 +34,9 @@ import {
   RadioTower,
   Tags,
   TrashIcon,
+  Link2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 interface OfferRowCardProps {
@@ -57,6 +59,11 @@ export function OfferRowCard({
   const { isTransactionDisabled } = useWallet();
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  // Null when a link can't carry the offer, so the menu item is disabled
+  const offerLink = useMemo(
+    () => buildTakeOfferLink(record.offer),
+    [record.offer],
+  );
   const [isCancelOpen, setIsCancelOpen] = useState(false);
   // An expired partial offer can't be taken, but still holds what wasn't.
   const isReclaim = isPartialOffer(record) && record.status === 'expired';
@@ -87,6 +94,25 @@ export function OfferRowCard({
             <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
               <Trans>Copy</Trans>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              if (offerLink) writeText(offerLink);
+            }}
+            disabled={!offerLink}
+          >
+            <Link2 className='mr-2 h-4 w-4' aria-hidden='true' />
+            <span>
+              <Trans>Copy Sage link</Trans>
+              {record.offer && !offerLink && (
+                <span className='block text-xs'>
+                  <Trans>Too large for a link</Trans>
+                </span>
+              )}
             </span>
           </DropdownMenuItem>
 

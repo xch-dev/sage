@@ -16,7 +16,7 @@ import {
 const APP_APPROVAL_ID = 'bridge-approval';
 const RETRY_MS = 1000;
 
-type DialogKind = 'walletconnect' | 'agent';
+type DialogKind = 'walletconnect' | 'agent' | 'link';
 
 interface PromptTurnContextValue {
   /** The dialog that the main window may show now. */
@@ -31,7 +31,7 @@ function hasApps() {
   return os !== 'android' && os !== 'ios';
 }
 
-/** Lets one prompt show at a time, among WalletConnect's, apps' and agents'. */
+/** Lets one prompt show at a time, among WalletConnect's, apps', agents' and links'. */
 export function PromptTurnProvider({ children }: { children: ReactNode }) {
   const { runtimes } = useApps();
   const app = runtimes.some(
@@ -43,6 +43,7 @@ export function PromptTurnProvider({ children }: { children: ReactNode }) {
   const [prompts, setPrompts] = useState<Record<DialogKind, string | null>>({
     walletconnect: null,
     agent: null,
+    link: null,
   });
   const setWaiting = useCallback(
     (kind: DialogKind, id: string | null) =>

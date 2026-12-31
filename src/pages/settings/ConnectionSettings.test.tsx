@@ -39,6 +39,10 @@ vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled }),
 }));
 
+vi.mock('@tauri-apps/plugin-os', () => ({
+  platform: () => 'macos',
+}));
+
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
 const PORT_IN_USE =
