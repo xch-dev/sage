@@ -243,11 +243,15 @@ mod tests {
 
     #[test]
     fn only_a_file_system_without_sockets_is_let_through() {
-        let code = if cfg!(target_os = "macos") { 45 } else { 95 };
-        assert!(no_sockets_here(&io::Error::from_raw_os_error(code)));
-        for kind in [io::ErrorKind::AddrInUse, io::ErrorKind::AlreadyExists] {
-            assert!(!no_sockets_here(&kind.into()));
-        }
+        // The others are EACCES and EADDRINUSE.
+        let (unsupported, others) = if cfg!(target_os = "macos") {
+            ([45, 102], [13, 48])
+        } else {
+            ([95, 1], [13, 98])
+        };
+        let check = |code| no_sockets_here(&io::Error::from_raw_os_error(code));
+        assert!(unsupported.into_iter().all(check));
+        assert!(!others.into_iter().any(check));
     }
 
     #[test]

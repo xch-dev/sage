@@ -3,7 +3,7 @@ use std::io;
 use anyhow::bail;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy, sink};
 use tracing::error;
 
 use crate::{AgentStore, AgentToken, random_bytes};
@@ -147,16 +147,21 @@ async fn refuse(
 ) -> anyhow::Result<String> {
     stream.write_u8(status).await?;
     stream.flush().await?;
-    // On Windows, closing before the launcher has read this could lose it.
-    let _ = stream.read_u8().await;
+    // Waits for the launcher to hang up. On Windows, closing before it has read this could lose it.
+    let _ = copy(stream, &mut sink()).await;
     bail!("refused a launcher because {reason}");
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{pin::pin, time::Duration};
+
     use sage_auth::WalletScope;
     use tempfile::{TempDir, tempdir};
-    use tokio::io::{DuplexStream, duplex};
+    use tokio::{
+        io::{DuplexStream, duplex},
+        time::sleep,
+    };
 
     use super::*;
     use crate::{agent, open_store};
@@ -207,13 +212,21 @@ mod tests {
     async fn another_version_is_told_so() {
         let (store, _dir) = store_with(&AgentToken::generate()).await;
         let (mut launcher, mut sage) = duplex(1024);
-        let client = async move {
-            launcher.write_all(b"sagemcp9").await.unwrap();
-            launcher.read_u8().await.unwrap()
+        let hello = [&b"sagemcp9"[..], &[0; HELLO_LEN]].concat();
+        launcher.write_all(&hello).await.unwrap();
+
+        let mut refusing = pin!(authenticate_launcher(&mut sage, &store));
+        let status = tokio::select! {
+            _ = &mut refusing => panic!("Sage hung up first"),
+            status = async {
+                // Gives Sage time to hang up too early.
+                sleep(Duration::from_millis(50)).await;
+                launcher.read_u8().await.unwrap()
+            } => status,
         };
-        let (status, found) = tokio::join!(client, authenticate_launcher(&mut sage, &store));
         assert_eq!(status, OTHER_VERSION);
-        found.unwrap_err();
+        drop(launcher);
+        refusing.await.unwrap_err();
     }
 
     async fn attempt(
