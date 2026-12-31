@@ -129,7 +129,7 @@ The URI holds a secret, so Sage doesn't show it. Sage doesn't register the `wc:`
 | Another connection is in progress               | `Sage is already connecting to a site`                                                           |
 | Within 10 seconds of canceling a `connect` link | `You just canceled a connection link. Wait 10 seconds, then retry`. Each link restarts the wait. |
 | The URI was already used to connect             | An error asking for a new link                                                                   |
-| No request arrives within 30 seconds            | An error saying so, and Sage stops waiting                                                       |
+| No request arrives within 30 seconds            | An error saying so. A request that comes later is refused                                        |
 
 ## Links inside Sage
 

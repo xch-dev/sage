@@ -132,6 +132,11 @@ async function activeAccount(): Promise<string | null> {
   return wallet ? walletAccount(network.kind, wallet.fingerprint) : null;
 }
 
+/** The topic of a pairing URI, which its request also carries. */
+function pairingTopic(uri: string): string | undefined {
+  return /^wc:([0-9a-f]+)@/.exec(uri.trim())?.[1];
+}
+
 /** Why pairing failed, without the URI, which holds a secret. */
 function pairingError(error: unknown, uri: string): string {
   const message = error instanceof Error ? error.message : 'Failed to pair';
@@ -163,6 +168,8 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
   // Ends the wait for a site's request, while there is one
   const endPairingRef = useRef<(() => void) | null>(null);
+  // Pairings Sage stopped waiting for, whose requests are refused if they come
+  const abandonedTopicsRef = useRef(new Set<string>());
   // Resolves once the client's events are being handled
   const [clientReady, resolveClientReady] = useMemo(() => {
     let resolve: (client: WalletConnectClient) => void = () => undefined;
@@ -293,6 +300,19 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     async function handleSessionProposal(proposal: SessionProposal) {
       if (!signClient) {
         console.error('Sign client not initialized');
+        return;
+      }
+
+      // The user was told that this one failed, and may be trying another
+      if (abandonedTopicsRef.current.has(proposal.params.pairingTopic)) {
+        await signClient
+          .reject({
+            id: proposal.id,
+            reason: { code: 4001, message: 'The request came too late' },
+          })
+          .catch((error) =>
+            console.warn('WalletConnect proposal rejection failed:', error),
+          );
         return;
       }
 
@@ -468,6 +488,9 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const topic = pairingTopic(uri);
+      if (topic) abandonedTopicsRef.current.delete(topic);
+
       let timeout: number | undefined;
       let ended = false;
       setConnecting(true);
@@ -475,15 +498,14 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       try {
         await new Promise<void>((resolve, reject) => {
           endPairingRef.current = resolve;
-          timeout = window.setTimeout(
-            () =>
-              reject(
-                new Error(
-                  t`The site's connection request didn't arrive. Check your internet connection, or get a new link or code from the site. Each one works once and expires after a few minutes.`,
-                ),
+          timeout = window.setTimeout(() => {
+            if (topic) abandonedTopicsRef.current.add(topic);
+            reject(
+              new Error(
+                t`The site's connection request didn't arrive. Check your internet connection, or get a new link or code from the site. Each one works once and expires after a few minutes.`,
               ),
-            PAIRING_TIMEOUT_MS,
-          );
+            );
+          }, PAIRING_TIMEOUT_MS);
           clientReady
             .then(async (client) => {
               if (!ended) await client.core.pairing.pair({ uri });

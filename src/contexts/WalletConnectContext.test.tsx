@@ -600,6 +600,7 @@ describe('WalletConnectProvider proposals', () => {
     );
     expect(wc.client.reject).toHaveBeenCalledTimes(1);
     expect(wc.client.approve).not.toHaveBeenCalled();
+    expect(host.toastSuccess).not.toHaveBeenCalled();
   });
 
   it('rejects a proposal which arrives while a prompt is open', async () => {
@@ -675,7 +676,11 @@ describe('WalletConnectProvider proposals', () => {
     const prop = proposal();
     await emit('session_proposal', prop);
 
-    wc.client.approve.mockRejectedValueOnce(new Error('relay down'));
+    wc.client.approve.mockResolvedValueOnce({
+      acknowledged: async () => {
+        throw new Error('relay down');
+      },
+    });
     fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
 
     await waitFor(() =>
@@ -684,6 +689,7 @@ describe('WalletConnectProvider proposals', () => {
         reason: { code: 4001, message: 'relay down' },
       }),
     );
+    expect(host.toastSuccess).not.toHaveBeenCalled();
   });
 });
 
@@ -818,7 +824,58 @@ describe('WalletConnectProvider pairing', () => {
       expect.stringContaining('already used'),
     ]);
     expect(context.connecting).toBe(false);
-    expect(JSON.stringify(log.mock.calls)).not.toContain('b2b2');
+    // String() rather than JSON, which drops an error's message
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.flat().map(String).join()).not.toContain('b2b2');
+  });
+
+  it('refuses a request that comes after it stopped waiting', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await renderProvider();
+    vi.useFakeTimers();
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS));
+
+    // It neither shows nor ends the wait for the next one
+    await startPairing(`wc:${'c3'.repeat(32)}@2?relay-protocol=irn&symKey=1`);
+    const late = proposal();
+    late.params.pairingTopic = 'a1'.repeat(32);
+    await emit('session_proposal', late);
+    expect(wc.client.reject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: late.id }),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(host.addError).toHaveBeenCalledTimes(1);
+    expect(context.connecting).toBe(true);
+
+    const next = proposal();
+    next.params.pairingTopic = 'c3'.repeat(32);
+    await emit('session_proposal', next);
+    expect(screen.getByText('Connect to a site')).toBeTruthy();
+  });
+
+  it('accepts the request when the same URI is tried again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await renderProvider();
+    vi.useFakeTimers();
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS));
+    await startPairing();
+    const again = proposal();
+    again.params.pairingTopic = 'a1'.repeat(32);
+    await emit('session_proposal', again);
+    expect(screen.getByText('Connect to a site')).toBeTruthy();
+  });
+
+  it('stops waiting when WalletConnect fails to start', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    host.init = () => Promise.reject(new Error('no storage'));
+    vi.useFakeTimers();
+    renderConsumer();
+    await startPairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_TIMEOUT_MS));
+    expect(host.addError).toHaveBeenCalledTimes(1);
+    expect(context.connecting).toBe(false);
   });
 });
 

@@ -110,6 +110,10 @@ describe('WalletConnectSettings', () => {
     openInAppDeepLink.mockReturnValue(true);
     connect('sage:connect?uri=x');
     expect(openInAppDeepLink).toHaveBeenCalledWith('sage:connect?uri=x');
+    expect(screen.getByPlaceholderText('WalletConnect URI')).toHaveProperty(
+      'value',
+      '',
+    );
     expect(pair).not.toHaveBeenCalled();
   });
 });

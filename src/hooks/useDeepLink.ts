@@ -60,9 +60,11 @@ export function useDeepLink() {
 
         if (result.error === 'unsupported_action' && result.action) {
           const action = result.action;
-          toast.error(t`Unsupported deep link action: ${action}`);
+          toast.error(t`Unsupported deep link action: ${action}`, {
+            toastId: 'link-invalid',
+          });
         } else {
-          toast.error(t`Invalid deep link`);
+          toast.error(t`Invalid deep link`, { toastId: 'link-invalid' });
         }
       }
     };
@@ -110,7 +112,9 @@ export function useDeepLink() {
     setPending(null);
 
     if (!wallet) {
-      toast.error(t`Please log into a wallet first`);
+      toast.error(t`Please log into a wallet first`, {
+        toastId: 'link-no-wallet',
+      });
       return;
     }
 
@@ -140,7 +144,7 @@ export function useDeepLink() {
       }
       // Each link that arrives too soon restarts the wait, so a page that
       // keeps opening them can't keep asking
-      if (external && !confirmed && Date.now() < connectCooldownEnd.current) {
+      if (external && Date.now() < connectCooldownEnd.current) {
         connectCooldownEnd.current = Date.now() + CONNECT_COOLDOWN_MS;
         toast.info(
           t`You just canceled a connection link. Wait 10 seconds, then retry`,

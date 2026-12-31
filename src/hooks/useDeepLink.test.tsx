@@ -159,6 +159,7 @@ describe('useDeepLink', () => {
       await open(`sage:send?address=${XCH}`);
       expect(mocks.toast.error).toHaveBeenCalledWith(
         'Please log into a wallet first',
+        { toastId: 'link-no-wallet' },
       );
       expect(mocks.navigate).not.toHaveBeenCalled();
     });
@@ -231,6 +232,7 @@ describe('useDeepLink', () => {
       await act(async () => hook.result.current.confirmLink());
       expect(mocks.toast.error).toHaveBeenCalledWith(
         'Please log into a wallet first',
+        { toastId: 'link-no-wallet' },
       );
       expect(mocks.navigate).not.toHaveBeenCalled();
     });
@@ -239,13 +241,16 @@ describe('useDeepLink', () => {
   describe('unusable links', () => {
     it('reports an invalid link', async () => {
       await open('sage:send');
-      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link');
+      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link', {
+        toastId: 'link-invalid',
+      });
     });
 
     it('names an unsupported action', async () => {
       await open('sage:create_offer?x=1');
       expect(mocks.toast.error).toHaveBeenCalledWith(
         'Unsupported deep link action: create_offer',
+        { toastId: 'link-invalid' },
       );
     });
 
@@ -403,7 +408,9 @@ describe('useDeepLink', () => {
         handled = openInAppDeepLink('sage:send');
       });
       expect(handled).toBe(true);
-      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link');
+      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link', {
+        toastId: 'link-invalid',
+      });
     });
 
     it('leaves other text for the field', async () => {
@@ -551,6 +558,14 @@ describe('useDeepLink', () => {
       expect(hook.result.current.linkToConfirm?.action).toBe('send');
     });
 
+    it("doesn't wait after another action was canceled", async () => {
+      const hook = await mount();
+      await arrive(`sage:send?address=${XCH}`);
+      await act(async () => hook.result.current.dismissLink());
+      await arrive(connect());
+      expect(hook.result.current.linkToConfirm?.action).toBe('connect');
+    });
+
     it('pairs straight away when pasted in the connection settings', async () => {
       window.location.hash = '#/settings/connections';
       await mount();
@@ -587,7 +602,9 @@ describe('useDeepLink', () => {
       await arrive(connect(pairing('c3')));
       await act(async () => hook.result.current.confirmLink());
       await arrive(connect(pairing().slice(0, -1)));
-      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link');
+      expect(mocks.toast.error).toHaveBeenCalledWith('Invalid deep link', {
+        toastId: 'link-invalid',
+      });
 
       const shown = Object.values(mocks.toast).map((fn) => fn.mock.calls);
       const stored = JSON.stringify({ ...sessionStorage });
