@@ -17,7 +17,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { platform } from '@tauri-apps/plugin-os';
-import { CopyCheckIcon, CopyIcon } from 'lucide-react';
+import { CheckIcon, CopyCheckIcon, CopyIcon, DownloadIcon } from 'lucide-react';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 
 interface AgentTokenSetupProps {
@@ -64,6 +64,47 @@ export function AgentTokenSetup({
       .then(setLauncher)
       .catch((error: CustomError) => setLauncherError(error.reason));
   }, []);
+
+  // Claude Desktop installs extensions on macOS and Windows.
+  const desktopExtension = platform() !== 'linux';
+  const desktopConfig = (launcher: AgentLauncherCommand) => (
+    <Snippet
+      intro={
+        <>
+          {replaced ? (
+            <Trans>
+              Open {configPath} in a text editor. Replace the sage entry with
+              this one, and keep the rest.
+            </Trans>
+          ) : (
+            <Trans>
+              Open {configPath} in a text editor and add this. If the file
+              doesn&apos;t exist, create it. If it already has mcpServers, add
+              only the sage entry to it.
+            </Trans>
+          )}
+          {platform() === 'windows' && (
+            <>
+              {' '}
+              <Trans>
+                If that folder doesn&apos;t exist, look in %APPDATA%\Claude
+                instead.
+              </Trans>
+            </>
+          )}
+        </>
+      }
+      value={claudeDesktopConfig(token, launcher)}
+      copyLabel={t`Copy config`}
+      note={
+        <Trans>
+          Then quit Claude Desktop completely and open it again, because closing
+          its window isn&apos;t enough. It starts Sage in the background to
+          connect, but you still need to open Sage yourself.
+        </Trans>
+      }
+    />
+  );
 
   // Offered only if it was off at first, so that the switch stays after it's turned on.
   const offerStartup = useRef(!runOnStartup).current;
@@ -144,45 +185,20 @@ export function AgentTokenSetup({
           />
         </TabsContent>
         <TabsContent value='claude-desktop' className='mt-4'>
-          {launcher && (
-            <Snippet
-              intro={
-                <>
-                  {replaced ? (
-                    <Trans>
-                      Open {configPath} in a text editor. Replace the sage entry
-                      with this one, and keep the rest.
-                    </Trans>
-                  ) : (
-                    <Trans>
-                      Open {configPath} in a text editor and add this. If the
-                      file doesn&apos;t exist, create it. If it already has
-                      mcpServers, add only the sage entry to it.
-                    </Trans>
-                  )}
-                  {platform() === 'windows' && (
-                    <>
-                      {' '}
-                      <Trans>
-                        If that folder doesn&apos;t exist, look in
-                        %APPDATA%\Claude instead.
-                      </Trans>
-                    </>
-                  )}
-                </>
-              }
-              value={claudeDesktopConfig(token, launcher)}
-              copyLabel={t`Copy config`}
-              note={
-                <Trans>
-                  Then quit Claude Desktop completely and open it again, because
-                  closing its window isn&apos;t enough. It starts Sage in the
-                  background to connect, but you still need to open Sage
-                  yourself.
-                </Trans>
-              }
-            />
-          )}
+          {launcher &&
+            (desktopExtension ? (
+              <div className='space-y-4'>
+                <DesktopExtension replaced={replaced} />
+                <details className='space-y-3'>
+                  <summary className='cursor-pointer text-sm text-muted-foreground'>
+                    <Trans>Use the config file instead</Trans>
+                  </summary>
+                  {desktopConfig(launcher)}
+                </details>
+              </div>
+            ) : (
+              desktopConfig(launcher)
+            ))}
           {launcherError && (
             <Alert variant='warning'>
               <AlertDescription>{launcherError}</AlertDescription>
@@ -212,7 +228,7 @@ export function AgentTokenSetup({
                 For clients that connect to a URL. Add this to your
                 client&apos;s MCP settings. Some clients use different names for
                 these fields. If yours starts its servers as programs instead,
-                use the config under Claude Desktop.
+                use the config file under Claude Desktop.
               </Trans>
             }
             value={snippets.json}
@@ -236,6 +252,96 @@ function initialClient(agentName: string) {
   return /desktop/i.test(agentName) ? 'claude-desktop' : 'claude-code';
 }
 
+/** Saves the extension, which has the path to Sage but not the token. */
+function DesktopExtension({ replaced }: { replaced: boolean }) {
+  const { addError } = useErrors();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useBriefly();
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (await commands.agentsSaveDesktopExtension()) setSaved();
+    } catch (error) {
+      addError(error as CustomError);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className='space-y-3'>
+      {replaced ? (
+        <>
+          <p className='text-sm'>
+            <Trans>
+              If Claude Desktop already has the Sage extension, open Settings →
+              Plugins → Sage there and replace its token with the one below. If
+              you used the config file, replace the sage entry in it instead.
+            </Trans>
+          </p>
+          <p className='text-sm'>
+            <Trans>
+              If you moved Sage, uninstall the old extension in Claude Desktop
+              first. If you moved Sage or haven&apos;t installed the extension
+              yet, follow these steps:
+            </Trans>
+          </p>
+        </>
+      ) : (
+        <p className='text-sm'>
+          <Trans>
+            Already have the Sage extension in Claude Desktop? Open Settings →
+            Plugins → Sage there and replace its token with the one below. It
+            then uses this agent instead of the old one. If you moved Sage,
+            uninstall the old extension in Claude Desktop first, then follow
+            these steps:
+          </Trans>
+        </p>
+      )}
+      <p className='text-sm'>
+        <Trans>
+          Save the extension. In Claude Desktop, open Settings → Desktop app and
+          click Manage next to Extensions. Then open Advanced settings, click
+          Install extension and choose the file. On a Mac, you can open the file
+          instead. Claude Desktop asks for a token. Paste the one below before
+          you close this.
+        </Trans>
+      </p>
+      <Button className='w-full' onClick={save} disabled={saving}>
+        {saved ? (
+          <CheckIcon className='mr-2 h-4 w-4' aria-hidden='true' />
+        ) : (
+          <DownloadIcon className='mr-2 h-4 w-4' aria-hidden='true' />
+        )}
+        <span aria-live='polite'>
+          {saved ? <Trans>Saved</Trans> : <Trans>Save extension</Trans>}
+        </span>
+      </Button>
+      <p className='text-sm text-muted-foreground'>
+        <Trans>
+          Claude Desktop starts Sage in the background to connect, but you still
+          need to open Sage yourself. If you move Sage later, rotate this
+          agent&apos;s token to see this again, and reinstall the extension.
+        </Trans>
+      </p>
+    </div>
+  );
+}
+
+/** A flag that turns itself off again. */
+function useBriefly() {
+  const [on, setOn] = useState(false);
+
+  useEffect(() => {
+    if (!on) return;
+    const timer = setTimeout(() => setOn(false), 2000);
+    return () => clearTimeout(timer);
+  }, [on]);
+
+  return [on, () => setOn(true)] as const;
+}
+
 interface SnippetProps {
   intro: ReactNode;
   value: string;
@@ -245,18 +351,12 @@ interface SnippetProps {
 
 function Snippet({ intro, value, copyLabel, note }: SnippetProps) {
   const { addError } = useErrors();
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const [copied, setCopied] = useBriefly();
 
   const copy = async () => {
     try {
       await writeText(value);
-      setCopied(true);
+      setCopied();
     } catch (error) {
       addError({ kind: 'internal', reason: String(error) } as CustomError);
     }

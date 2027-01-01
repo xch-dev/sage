@@ -584,6 +584,12 @@ async agentsGetLauncherCommand() : Promise<AgentLauncherCommand> {
     return await TAURI_INVOKE("agents_get_launcher_command");
 },
 /**
+ * Asks where to save the Claude Desktop extension. Returns false if the user cancels.
+ */
+async agentsSaveDesktopExtension() : Promise<boolean> {
+    return await TAURI_INVOKE("agents_save_desktop_extension");
+},
+/**
  * Starts the server until it's stopped or Sage closes.
  */
 async agentsStartServer() : Promise<null> {

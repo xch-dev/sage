@@ -21,6 +21,8 @@ mod app_state;
 mod commands;
 #[cfg(target_os = "linux")]
 mod decorated_size;
+#[cfg(not(mobile))]
+mod desktop_extension;
 mod error;
 #[cfg(not(mobile))]
 mod launcher;
@@ -244,6 +246,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             apps::apps_set_auto_update_enabled,
             agents::agents_get_server_status,
             agents::agents_get_launcher_command,
+            agents::agents_save_desktop_extension,
             agents::agents_start_server,
             agents::agents_stop_server,
             agents::agents_set_run_on_startup,

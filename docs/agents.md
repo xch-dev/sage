@@ -51,7 +51,19 @@ Other MCP clients (JSON config):
 }
 ```
 
-Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. Add this to Claude Desktop's config file, `claude_desktop_config.json`. If the file doesn't exist, create it. If the file already has `mcpServers`, add only the `sage` entry to it. Then quit Claude Desktop completely and open it again, because closing its window isn't enough. The file is in:
+Claude Desktop only uses servers that it starts itself, so it runs Sage's launcher, `sage-tauri --mcp`. On macOS and Windows, install Sage's extension:
+
+1. In the setup that Sage shows with the agent's token, open the **Claude Desktop** tab and click **Save extension**.
+2. In Claude Desktop, open **Settings → Desktop app** and click **Manage** next to **Extensions**. Then open **Advanced settings**, click **Install extension** and choose the `Sage.mcpb` file. On a Mac, you can open the file instead.
+3. Install the extension, and paste the agent's token when Claude Desktop asks for it.
+
+If Claude Desktop already has the extension, such as for another agent, don't install it again. Replace its token under **Settings → Plugins → Sage** there. The extension uses one agent at a time. If you moved Sage, see [The launcher](#the-launcher) first.
+
+Claude Desktop warns that the extension gets access to everything on your computer, because an extension is a program that runs outside its control. Sage's extension only starts the Sage you already have, and the agent can do only what you allow in Sage.
+
+The file has the path to this Sage in it, so it only works on this computer. It doesn't have the token in it.
+
+Or use the config file, which is the only way on Linux. Use the extension or the config file, not both. Add this to Claude Desktop's config file, `claude_desktop_config.json`. If the file doesn't exist, create it. If the file already has `mcpServers`, add only the `sage` entry to it. Then quit Claude Desktop completely and open it again, because closing its window isn't enough. The file is in:
 
 - **macOS:** `~/Library/Application Support/Claude/`. Finder hides this folder, so paste the path into **Go → Go to Folder**.
 - **Windows:** `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\`, or `%APPDATA%\Claude\` in some versions
@@ -79,8 +91,8 @@ It doesn't use the port. It connects through a socket in Sage's data directory (
 
 - Any MCP client that starts its servers as programs can use it, with the same command and `SAGE_AGENT_TOKEN`.
 - If Sage uses another data directory, set the same `SAGE_ROOT` for the launcher. The setup Sage shows includes it. On macOS and Linux, a path longer than about 100 characters doesn't work, and neither does a drive that can't hold sockets, such as exFAT. Sage says so in the setup.
-- If you move Sage, change the path in the client. Until then, Claude Desktop says that Sage couldn't start because its command wasn't found.
 - While a client is open, it keeps the launcher running, even if Sage's window is closed. So on Windows, Sage's installer may ask to close Sage when you update. Let it, then open Sage and start the agent server again. If the client still can't reach Sage, restart the client.
+- If you move Sage or its data directory, change the path in the client. For the Claude Desktop extension, rotate the agent's token to see the setup again and save the extension. Then uninstall the old one in Claude Desktop before you install the new one, because it doesn't replace it. If Sage has moved, Claude Desktop says that Sage couldn't start because its command wasn't found.
 
 ## Tools
 
@@ -130,7 +142,7 @@ If the wallet can't cover a request you approved, the agent gets `insufficient_f
 
 - **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
 - **Pause** stops an agent and ends its requests, but keeps its permissions and token. **Resume** lets it go on.
-- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it.
+- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it. For the Claude Desktop extension, replace the token in Claude Desktop under **Settings → Plugins → Sage**.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
 
 If the current wallet is outside an agent's scope, calls that act on the wallet fail with `wallet_not_in_scope` until you switch back. Deleting a wallet drops it from every agent's selected wallets, so importing it again later doesn't give an agent access back. An agent allowed to use all wallets can use it again.

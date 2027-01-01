@@ -25,7 +25,7 @@ use crate::{
 pub const AGENT_TOKEN_ENV: &str = "SAGE_AGENT_TOKEN";
 
 const NEW_SETUP: &str = "Ask the user to edit this agent in Sage under Settings, Connected Apps, \
-    choose Rotate token, copy the new setup into this app, and restart the app.";
+    choose Rotate token, put the new token in this app's settings for Sage, and restart the app.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Sage answers within a minute, unless something it looks up online is slow.

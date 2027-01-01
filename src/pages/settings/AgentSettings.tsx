@@ -506,8 +506,8 @@ function AgentDialog({
               </Trans>
             ) : (
               <Trans>
-                Copy the setup for your client now. It contains the agent&apos;s
-                token, which Sage can&apos;t show again.
+                Set up your client before you close this. Sage can&apos;t show
+                the agent&apos;s token again.
               </Trans>
             )}
           </DialogDescription>

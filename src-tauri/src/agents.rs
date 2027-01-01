@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::Context;
 use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
@@ -18,8 +19,9 @@ use sage_mcp::{
 use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
-use tauri::{AppHandle, Emitter, Manager, State, command};
-use tokio::sync::{Mutex, mpsc};
+use tauri::{AppHandle, Emitter, Manager, State, Window, command};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::error;
 use uuid::Uuid;
 
@@ -28,6 +30,7 @@ use crate::AppImage;
 use crate::{
     AgentLauncherCommand, Installation,
     app_state::AppState,
+    desktop_extension::desktop_extension,
     error::{Error, Result},
 };
 
@@ -364,7 +367,42 @@ pub fn agents_get_launcher_command(
     app_handle: AppHandle,
     state: State<'_, AgentsState>,
 ) -> Result<AgentLauncherCommand> {
-    if let Some(problem) = LauncherEndpoint::new(&state.root).problem() {
+    launcher_command(&app_handle, &state.root)
+}
+
+/// Asks where to save the Claude Desktop extension. Returns false if the user cancels.
+#[command]
+#[specta]
+pub async fn agents_save_desktop_extension(
+    // Not a `WebviewWindow`, which Tauri refuses while a Sage App is open in the window.
+    window: Window,
+    state: State<'_, AgentsState>,
+) -> Result<bool> {
+    let launcher = launcher_command(window.app_handle(), &state.root)?;
+    let extension = desktop_extension(&launcher).map_err(internal)?;
+
+    let (sender, chosen) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name("Sage.mcpb")
+        .add_filter("Claude Desktop", &["mcpb"])
+        .save_file(|path| drop(sender.send(path)));
+    let Some(path) = chosen.await.ok().flatten() else {
+        return Ok(false);
+    };
+
+    let path = path.into_path().map_err(|err| internal(err.into()))?;
+    let saved = tokio::fs::write(&path, extension).await;
+    saved
+        .with_context(|| format!("Sage couldn't save {}", path.display()))
+        .map_err(internal)?;
+    Ok(true)
+}
+
+fn launcher_command(app_handle: &AppHandle, root: &Path) -> Result<AgentLauncherCommand> {
+    if let Some(problem) = LauncherEndpoint::new(root).problem() {
         return Err(error(ErrorKind::Internal, problem));
     }
 
