@@ -294,7 +294,8 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
             Already have the Sage extension in Claude Desktop? Open Settings →
             Plugins → Sage there and replace its token with the one below. It
             then uses this agent instead of the old one. If you moved Sage,
-            uninstall it and follow these steps instead.
+            uninstall the old extension in Claude Desktop first, then follow
+            these steps:
           </Trans>
         </p>
       )}

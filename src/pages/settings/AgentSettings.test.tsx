@@ -518,7 +518,7 @@ describe('AgentSettings', () => {
   });
 
   it('says to replace the token of an installed extension, for a new agent too', async () => {
-    const moved = /uninstall the old extension/;
+    const moved = /If you moved Sage, uninstall the old extension/;
     const installed = /have the Sage extension in.*Plugins → Sage/;
     await showDesktopSetup();
     expect(
@@ -543,7 +543,7 @@ describe('AgentSettings', () => {
       </I18nProvider>,
     );
     expect(await screen.findByText(installed)).toBeDefined();
-    expect(screen.queryByText(moved)).toBeNull();
+    expect(screen.getByText(moved)).toBeDefined();
   });
 
   it('reports an extension that could not be saved', async () => {
