@@ -10,8 +10,8 @@ use serde_json::Value;
 use specta::Type;
 
 use crate::{
-    BridgeRegistryKind, SageAppCapabilityDefinitionView, SageNetworkWhitelistEntry, SharedSageApp,
-    UserBridgeCapability, WaitingRequest,
+    BridgeRegistryKind, RequestGeneration, SageAppCapabilityDefinitionView,
+    SageNetworkWhitelistEntry, SharedSageApp, UserBridgeCapability, WaitingRequest,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -194,6 +194,7 @@ pub(crate) struct BridgeOrigin {
 #[derive(Debug)]
 pub(crate) struct PendingAppApproval {
     pub app_id: String,
+    pub generation: RequestGeneration,
     pub registry_kind: BridgeRegistryKind,
     pub approval: RustBridgeApprovalRequest,
     pub request: RustBridgeRequest,

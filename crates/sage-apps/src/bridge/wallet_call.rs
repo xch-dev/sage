@@ -140,8 +140,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        AppState, BridgeCapability, BridgeRegistry, BridgeRegistryKind, RustBridgeApprovalRequest,
-        SYSTEM_APP_DONATION_ID, SageAppWalletScope, SageRequestedPermissions,
+        AppState, BridgeCapability, BridgeRegistry, BridgeRegistryKind, BridgeState,
+        RustBridgeApprovalRequest, SYSTEM_APP_DONATION_ID, SageAppWalletScope,
+        SageRequestedPermissions,
         UserBridgeCapability::{self, *},
         app, bridge_request, builtin_system_app_spec, get_user_capability_definition, login,
         sage_app, two_wallets, unix_timestamp_ms,
@@ -261,6 +262,7 @@ mod tests {
             };
             let data = PendingAppApproval {
                 app_id: self.app.id(),
+                generation: BridgeState::default().generation(&self.app.id()),
                 registry_kind: BridgeRegistryKind::User,
                 approval: RustBridgeApprovalRequest { body },
                 request: bridge_request(method, params),

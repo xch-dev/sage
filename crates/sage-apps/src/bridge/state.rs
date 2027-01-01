@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{
     Mutex as SyncMutex,
     atomic::{AtomicU64, Ordering},
@@ -29,6 +31,8 @@ pub(crate) type WaitingRequest = oneshot::Sender<RustBridgeResponse>;
 #[derive(Debug, Default)]
 pub struct BridgeState {
     network_generation: AtomicU64,
+    /// How many pages each app has loaded or closed.
+    page_generations: SyncMutex<HashMap<String, u64>>,
     approval_runtime: Mutex<()>,
     pending_approvals: Mutex<ApprovalQueue<PendingAppApproval>>,
     approval_expiry_task: Mutex<Option<JoinHandle<()>>>,
@@ -39,15 +43,48 @@ pub struct BridgeState {
     approval_written: Notify,
 }
 
+/// The network and the page that an app made a request on. Its approval is only good while both
+/// last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestGeneration {
+    network: u64,
+    page: u64,
+}
+
 impl BridgeState {
-    pub(crate) fn network_generation(&self) -> u64 {
-        self.network_generation.load(Ordering::Relaxed)
+    pub(crate) fn generation(&self, app_id: &str) -> RequestGeneration {
+        RequestGeneration {
+            network: self.network_generation.load(Ordering::Relaxed),
+            page: self
+                .page_generations
+                .lock()
+                .expect("page generations lock poisoned")
+                .get(app_id)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the page that asked is still open.
+    pub(crate) fn page_is_open(&self, pending: &PendingAppApproval) -> bool {
+        self.generation(&pending.app_id).page == pending.generation.page
+    }
+
+    /// Makes an app's requests so far unapprovable, since their page is gone.
+    fn end_page(&self, app_id: &str) {
+        *self
+            .page_generations
+            .lock()
+            .expect("page generations lock poisoned")
+            .entry(app_id.to_string())
+            .or_default() += 1;
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum QueueError {
     NetworkChanged,
+    PageClosed,
     TooManyPending,
 }
 
@@ -90,7 +127,6 @@ pub(crate) fn remove_bridge_subscriptions(bridge: &BridgeState, webview_label: &
 /// [`UNSUBSCRIBED_APPROVAL_TIMEOUT_MS`]).
 pub(crate) async fn write_pending_approval(
     bridge: &BridgeState,
-    generation: u64,
     needed: Option<ApprovalRequest>,
     data: PendingAppApproval,
 ) -> Result<String, QueueError> {
@@ -106,8 +142,11 @@ pub(crate) async fn write_pending_approval(
 
     // Check under the same lock as the drain, including requests still preparing a dialog.
     let mut queue = bridge.pending_approvals.lock().await;
-    if bridge.network_generation() != generation {
+    if bridge.generation(&data.app_id).network != data.generation.network {
         return Err(QueueError::NetworkChanged);
+    }
+    if !bridge.page_is_open(&data) {
+        return Err(QueueError::PageClosed);
     }
     let approval_id = queue
         .insert(subject, data, unix_timestamp_ms() as u64, timeout_ms)
@@ -173,6 +212,64 @@ pub(crate) async fn cancel_approvals_on_network_change(
             comms_debug!("approval_cancel:answer_failed id={id} error={err}");
         }
     }
+
+    if let Err(err) = sync_bridge_approval_runtime(app_handle, apps_state).await {
+        comms_debug!("approval_cancel:sync_failed error={err}");
+    }
+    emit_bridge_approvals_changed(app_handle, apps_state).await;
+}
+
+async fn drain_closed_pages(
+    bridge: &BridgeState,
+    app_id: &str,
+) -> Vec<Pending<PendingAppApproval>> {
+    let mut queue = bridge.pending_approvals.lock().await;
+    let ids: Vec<_> = queue
+        .iter()
+        .filter(|pending| pending.data.app_id == app_id && !bridge.page_is_open(&pending.data))
+        .map(|pending| pending.id().to_string())
+        .collect();
+    ids.iter().filter_map(|id| queue.take(id)).collect()
+}
+
+/// Cancels what an app's page was waiting for, since the app is closing. Boxed because closing
+/// the approval window ends up here too.
+pub(crate) fn cancel_approvals_on_close<'a>(
+    app_handle: &'a AppHandle,
+    apps_state: &'a State<'_, AppsHostState>,
+    app_id: &'a str,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    apps_state.bridge.end_page(app_id);
+    Box::pin(cancel_closed_pages(app_handle, apps_state, app_id))
+}
+
+/// Cancels what an app's last page was waiting for. Call it when a new page starts to load, before
+/// it can ask for anything.
+pub(crate) fn cancel_approvals_on_page_load(app_handle: &AppHandle, app_id: &str) {
+    app_handle.state::<AppsHostState>().bridge.end_page(app_id);
+
+    let app_handle = app_handle.clone();
+    let app_id = app_id.to_string();
+    tauri::async_runtime::spawn(async move {
+        cancel_closed_pages(&app_handle, &app_handle.state(), &app_id).await;
+    });
+}
+
+async fn cancel_closed_pages(
+    app_handle: &AppHandle,
+    apps_state: &State<'_, AppsHostState>,
+    app_id: &str,
+) {
+    // Dropping them answers any request that still waits. The page that asked can't hear more.
+    let cancelled = drain_closed_pages(&apps_state.bridge, app_id).await.len();
+    // The approval window closes while its sync holds a lock, so it must not sync again.
+    if cancelled == 0 {
+        return;
+    }
+
+    tracing::info!(
+        "App {app_id} was closed or reloaded, cancelling {cancelled} waiting request(s)"
+    );
 
     if let Err(err) = sync_bridge_approval_runtime(app_handle, apps_state).await {
         comms_debug!("approval_cancel:sync_failed error={err}");
@@ -298,9 +395,14 @@ mod tests {
 
     use crate::{RustBridgeApprovalBody, RustBridgeApprovalRequest, bridge_request};
 
-    fn approval(app_id: &str, waiting_request: Option<WaitingRequest>) -> PendingAppApproval {
+    fn approval(
+        bridge: &BridgeState,
+        app_id: &str,
+        waiting_request: Option<WaitingRequest>,
+    ) -> PendingAppApproval {
         PendingAppApproval {
             app_id: app_id.to_string(),
+            generation: bridge.generation(app_id),
             registry_kind: BridgeRegistryKind::User,
             approval: RustBridgeApprovalRequest {
                 body: RustBridgeApprovalBody::OpenExternalUrl {
@@ -323,23 +425,11 @@ mod tests {
             fingerprint: Some(1),
             network: "testnet11".to_string(),
         };
-        write_pending_approval(
-            bridge,
-            bridge.network_generation(),
-            Some(needed),
-            approval(app_id, None),
-        )
-        .await
+        write_pending_approval(bridge, Some(needed), approval(bridge, app_id, None)).await
     }
 
     async fn ask_other(bridge: &BridgeState, app_id: &str) -> Result<String, QueueError> {
-        write_pending_approval(
-            bridge,
-            bridge.network_generation(),
-            None,
-            approval(app_id, None),
-        )
-        .await
+        write_pending_approval(bridge, None, approval(bridge, app_id, None)).await
     }
 
     #[tokio::test]
@@ -371,11 +461,10 @@ mod tests {
     async fn a_waiting_request_gets_the_answer_once_and_expires_sooner() {
         let bridge = BridgeState::default();
         let (sender, receiver) = oneshot::channel();
-        let waiting = approval("old-sdk", Some(sender));
-        let waiting_id =
-            write_pending_approval(&bridge, bridge.network_generation(), None, waiting)
-                .await
-                .unwrap();
+        let waiting = approval(&bridge, "old-sdk", Some(sender));
+        let waiting_id = write_pending_approval(&bridge, None, waiting)
+            .await
+            .unwrap();
         let subscribed_id = ask_other(&bridge, "new-sdk").await.unwrap();
 
         let subscribed = take_pending_approval(&bridge, &subscribed_id)
@@ -494,11 +583,11 @@ mod tests {
     #[tokio::test]
     async fn reloading_keeps_new_approvals_and_refuses_late_ones_from_the_old_network() {
         let bridge = BridgeState::default();
-        let before = bridge.network_generation();
+        let late = approval(&bridge, "app", None);
         let old = ask_wallet(&bridge, "app").await.unwrap();
         let cancelled = drain_for_network_change(&bridge).await;
         let fresh = ask_wallet(&bridge, "app").await.unwrap();
-        let late = write_pending_approval(&bridge, before, None, approval("app", None)).await;
+        let late = write_pending_approval(&bridge, None, late).await;
         assert_eq!(late, Err(QueueError::NetworkChanged));
         assert_eq!(cancelled.len(), 1);
         assert_eq!(cancelled[0].id(), old);
@@ -510,8 +599,8 @@ mod tests {
         let bridge = BridgeState::default();
         ask_wallet(&bridge, "wallet").await.unwrap();
         let (sender, receiver) = oneshot::channel();
-        let waiting = approval("old-sdk", Some(sender));
-        write_pending_approval(&bridge, bridge.network_generation(), None, waiting)
+        let waiting = approval(&bridge, "old-sdk", Some(sender));
+        write_pending_approval(&bridge, None, waiting)
             .await
             .unwrap();
 
@@ -530,5 +619,48 @@ mod tests {
             panic!("a cancelled approval was answered as a success");
         };
         assert_eq!(response.error.code, "wallet_changed");
+    }
+
+    async fn waiting_apps(bridge: &BridgeState) -> Vec<String> {
+        let queue = bridge.pending_approvals.lock().await;
+        queue.iter().map(|p| p.data.app_id.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn closing_or_reloading_an_app_cancels_only_what_its_old_page_asked() {
+        let bridge = BridgeState::default();
+        let (sender, receiver) = oneshot::channel();
+        ask_wallet(&bridge, "app").await.unwrap();
+        let waiting = approval(&bridge, "app", Some(sender));
+        write_pending_approval(&bridge, None, waiting)
+            .await
+            .unwrap();
+        ask_wallet(&bridge, "other").await.unwrap();
+
+        // The new page can ask before the old page's approvals are drained.
+        bridge.end_page("app");
+        let fresh = ask_wallet(&bridge, "app").await.unwrap();
+
+        assert_eq!(drain_closed_pages(&bridge, "app").await.len(), 2);
+        assert!(receiver.await.is_err());
+        assert_eq!(waiting_apps(&bridge).await, ["other", "app"]);
+        assert!(drain_closed_pages(&bridge, "app").await.is_empty());
+        let fresh = take_pending_approval(&bridge, &fresh).await.unwrap();
+        assert!(bridge.page_is_open(&fresh.data));
+    }
+
+    #[tokio::test]
+    async fn an_old_page_cannot_ask_late_or_be_approved_before_the_drain() {
+        let bridge = BridgeState::default();
+        let old = ask_wallet(&bridge, "app").await.unwrap();
+        let late = approval(&bridge, "app", None);
+
+        bridge.end_page("app");
+        assert_eq!(
+            write_pending_approval(&bridge, None, late).await,
+            Err(QueueError::PageClosed)
+        );
+        let old = take_pending_approval(&bridge, &old).await.unwrap();
+        assert!(!bridge.page_is_open(&old.data));
     }
 }
