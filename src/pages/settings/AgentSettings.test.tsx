@@ -518,11 +518,14 @@ describe('AgentSettings', () => {
   });
 
   it('says to replace the token of an installed extension, for a new agent too', async () => {
-    const moved = /If you moved Sage, uninstall/;
-    const installed = /already has the Sage extension.*Plugins → Sage/;
+    const moved = /uninstall the old extension/;
+    const installed = /have the Sage extension in.*Plugins → Sage/;
     await showDesktopSetup();
-    expect(await screen.findByText(installed)).toBeDefined();
+    expect(
+      await screen.findByText(/already has the Sage extension.*Plugins → Sage/),
+    ).toBeDefined();
     expect(screen.getByText(moved)).toBeDefined();
+    expect(screen.queryByText(installed)).toBeNull();
     cleanup();
 
     render(
