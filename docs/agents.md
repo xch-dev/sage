@@ -57,6 +57,8 @@ Claude Desktop only uses servers that it starts itself, so it runs Sage's launch
 2. In Claude Desktop, open **Settings → Desktop app** and click **Manage** next to **Extensions**. Then open **Advanced settings**, click **Install extension** and choose the `Sage.mcpb` file. On a Mac, you can open the file instead.
 3. Install the extension, and paste the agent's token when Claude Desktop asks for it.
 
+If Claude Desktop already has the extension, such as for another agent, don't install it again. Replace its token under **Settings → Plugins → Sage** there. The extension uses one agent at a time.
+
 Claude Desktop warns that the extension gets access to everything on your computer, because an extension is a program that runs outside its control. Sage's extension only starts the Sage you already have, and the agent can do only what you allow in Sage.
 
 The file has the path to this Sage in it, so it only works on this computer. It doesn't have the token in it.

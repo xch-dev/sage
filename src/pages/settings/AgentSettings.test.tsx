@@ -517,10 +517,12 @@ describe('AgentSettings', () => {
     expect(addError).not.toHaveBeenCalled();
   });
 
-  it('says how to update an extension only when the token was replaced', async () => {
-    const update = /already has the Sage extension/;
+  it('says to replace the token of an installed extension, for a new agent too', async () => {
+    const moved = /If you moved Sage, uninstall/;
+    const installed = /already has the Sage extension.*Plugins → Sage/;
     await showDesktopSetup();
-    expect(await screen.findByText(update)).toBeDefined();
+    expect(await screen.findByText(installed)).toBeDefined();
+    expect(screen.getByText(moved)).toBeDefined();
     cleanup();
 
     render(
@@ -537,8 +539,8 @@ describe('AgentSettings', () => {
         />
       </I18nProvider>,
     );
-    await screen.findByRole('button', { name: 'Save extension' });
-    expect(screen.queryByText(update)).toBeNull();
+    expect(await screen.findByText(installed)).toBeDefined();
+    expect(screen.queryByText(moved)).toBeNull();
   });
 
   it('reports an extension that could not be saved', async () => {

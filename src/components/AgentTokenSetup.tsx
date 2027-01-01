@@ -298,6 +298,15 @@ function DesktopExtension({ replaced }: { replaced: boolean }) {
           you close this.
         </Trans>
       </p>
+      {!replaced && (
+        <p className='text-sm'>
+          <Trans>
+            If Claude Desktop already has the Sage extension, don&apos;t install
+            it again. Open Settings → Plugins → Sage there and replace its token
+            with the one below.
+          </Trans>
+        </p>
+      )}
       <Button className='w-full' onClick={save} disabled={saving}>
         {saved ? (
           <CheckIcon className='mr-2 h-4 w-4' aria-hidden='true' />
