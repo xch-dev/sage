@@ -23,6 +23,8 @@ use tokio::sync::{Mutex, mpsc};
 use tracing::error;
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+use crate::AppImage;
 use crate::{
     AgentLauncherCommand, Installation,
     app_state::AppState,
@@ -367,7 +369,14 @@ pub fn agents_get_launcher_command(
     }
 
     #[cfg(target_os = "linux")]
-    let appimage = app_handle.env().appimage.map(PathBuf::from);
+    let appimage = {
+        let env = app_handle.env();
+        let (file, unpacked) = (env.appimage, env.appdir);
+        file.zip(unpacked).map(|(file, unpacked)| AppImage {
+            file: file.into(),
+            unpacked: unpacked.into(),
+        })
+    };
     #[cfg(not(target_os = "linux"))]
     let (appimage, _) = (None, app_handle);
 

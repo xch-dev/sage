@@ -295,3 +295,22 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pipe_in_use_is_left_alone() {
+        let dir = tempdir().unwrap();
+        let endpoint = LauncherEndpoint::new(dir.path());
+        let _listener = LauncherListener::bind(&endpoint).unwrap();
+
+        let error = LauncherListener::bind(&endpoint).unwrap_err();
+        let message = endpoint.bind_error(error).to_string();
+        assert!(message.contains("Another copy of Sage"), "{message}");
+        endpoint.connect().await.unwrap();
+    }
+}

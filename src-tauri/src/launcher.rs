@@ -23,17 +23,24 @@ pub struct AgentLauncherCommand {
     pub root: Option<String>,
 }
 
+/// An `AppImage`'s file, and where it's unpacked while it runs.
+#[derive(Debug)]
+pub struct AppImage {
+    pub file: PathBuf,
+    pub unpacked: PathBuf,
+}
+
 /// What Sage was started from, which decides how to start it again.
 #[derive(Debug, Default)]
 pub struct Installation {
     pub executable: PathBuf,
-    pub appimage: Option<PathBuf>,
+    pub appimage: Option<AppImage>,
     pub flatpak_id: Option<String>,
     pub root: Option<PathBuf>,
 }
 
 impl Installation {
-    pub fn current(appimage: Option<PathBuf>) -> anyhow::Result<Self> {
+    pub fn current(appimage: Option<AppImage>) -> anyhow::Result<Self> {
         Ok(Self {
             executable: env::current_exe().context("Sage couldn't find its own program")?,
             appimage,
@@ -44,7 +51,9 @@ impl Installation {
 
     pub fn launcher(self) -> anyhow::Result<AgentLauncherCommand> {
         let root = self.root.as_deref().map(utf8).transpose()?;
-        if let Some(id) = self.flatpak_id {
+        // Another app that started Sage may have left its own variables, and mustn't get the token.
+        let in_flatpak = self.executable.starts_with("/app");
+        if let Some(id) = self.flatpak_id.filter(|_| in_flatpak) {
             return Ok(AgentLauncherCommand {
                 command: "flatpak".to_string(),
                 args: vec!["run".to_string(), id, AGENT_LAUNCHER_FLAG.to_string()],
@@ -58,14 +67,24 @@ impl Installation {
             bail!("Move Sage to your Applications folder and open it from there first.");
         }
 
+        let appimage = self.appimage.filter(|appimage| {
+            let unpacked = appimage.unpacked.canonicalize();
+            let unpacked = unpacked.as_ref().unwrap_or(&appimage.unpacked);
+            self.executable.starts_with(unpacked)
+        });
+
         // Linux adds this to the path once an update has replaced the running program.
-        if self.appimage.is_none() && self.executable.to_string_lossy().ends_with(" (deleted)") {
+        if appimage.is_none() && self.executable.to_string_lossy().ends_with(" (deleted)") {
             bail!("Sage was updated. Restart it first.");
         }
 
         Ok(AgentLauncherCommand {
             // An AppImage is unpacked somewhere else each time.
-            command: utf8(self.appimage.as_deref().unwrap_or(&self.executable))?,
+            command: utf8(
+                appimage
+                    .as_ref()
+                    .map_or(&self.executable, |appimage| &appimage.file),
+            )?,
             args: vec![AGENT_LAUNCHER_FLAG.to_string()],
             root,
         })
@@ -126,6 +145,13 @@ mod tests {
         }
     }
 
+    fn appimage(unpacked: &str) -> AppImage {
+        AppImage {
+            file: "/home/me/Sage.AppImage".into(),
+            unpacked: unpacked.into(),
+        }
+    }
+
     #[test]
     fn an_installed_sage_is_started_directly() {
         let launcher = installed("/usr/bin/sage-tauri").launcher().unwrap();
@@ -142,7 +168,7 @@ mod tests {
     #[test]
     fn an_appimage_is_started_from_its_file() {
         let launcher = Installation {
-            appimage: Some("/home/me/Sage.AppImage".into()),
+            appimage: Some(appimage("/tmp/.mount_Sage")),
             root: Some("/data".into()),
             ..installed("/tmp/.mount_Sage/usr/bin/sage-tauri")
         }
@@ -162,6 +188,19 @@ mod tests {
         .unwrap();
         assert_eq!(launcher.command, "flatpak");
         assert_eq!(launcher.args, ["run", "com.rigidnetwork.sage", "--mcp"]);
+    }
+
+    #[test]
+    fn variables_of_another_app_are_ignored() {
+        let launcher = Installation {
+            appimage: Some(appimage("/tmp/.mount_Editor")),
+            flatpak_id: Some("com.example.editor".to_string()),
+            ..installed("/usr/bin/sage-tauri")
+        }
+        .launcher()
+        .unwrap();
+        assert_eq!(launcher.command, "/usr/bin/sage-tauri");
+        assert_eq!(launcher.args, ["--mcp"]);
     }
 
     #[test]

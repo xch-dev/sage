@@ -11,8 +11,8 @@ use tracing::{debug, error, warn};
 
 use crate::{
     ANSWER_TIMEOUT, AgentMcpHandler, AgentRef, ConnectionLimits, LauncherAnswer, LauncherListener,
-    ServerStream, ToolError, authenticate_launcher, read_message, record_agent_use, tool_error,
-    write_message,
+    MAX_ANSWER_LEN, MAX_REQUEST_LEN, ServerStream, ToolError, authenticate_launcher, read_message,
+    record_agent_use, tool_error, write_message,
 };
 
 /// How long a launcher may take to take its answer.
@@ -68,7 +68,7 @@ async fn serve_launcher(
     let store = handler.broker.store();
     let receive = async {
         let token_hash = authenticate_launcher(&mut stream, store).await?;
-        let request = read_message(&mut stream).await?;
+        let request = read_message(&mut stream, MAX_REQUEST_LEN).await?;
         anyhow::Ok((token_hash, request))
     };
     let (token_hash, request) = timeout(limits.header_timeout, receive).await??;
@@ -92,14 +92,14 @@ async fn send_answer(
     stream: &mut (impl AsyncWrite + Unpin),
     answer: &LauncherAnswer,
 ) -> io::Result<()> {
-    match write_message(stream, answer).await {
+    match write_message(stream, answer, MAX_ANSWER_LEN).await {
         // Found out before anything was sent.
         Err(err) if err.kind() == io::ErrorKind::InvalidData => {
             let refusal = refusal(
                 "result_too_large",
                 "The result is too large to send. Ask for less at a time.",
             );
-            write_message(stream, &refusal).await
+            write_message(stream, &refusal, MAX_ANSWER_LEN).await
         }
         result => result,
     }
@@ -159,7 +159,9 @@ mod tests {
         send_answer(&mut sent, &LauncherAnswer::Result(result))
             .await
             .unwrap();
-        let answer: LauncherAnswer = read_message(&mut sent.as_slice()).await.unwrap();
+        let answer: LauncherAnswer = read_message(&mut sent.as_slice(), MAX_ANSWER_LEN)
+            .await
+            .unwrap();
         let LauncherAnswer::Result(result) = answer else {
             panic!("{answer:?}");
         };

@@ -1,4 +1,8 @@
-use std::{future, io, path::Path, time::Duration};
+use std::{
+    future, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -12,8 +16,9 @@ use rmcp::{
 use tokio::time::timeout;
 
 use crate::{
-    AgentToken, ClientStream, HandshakeError, LauncherAnswer, LauncherEndpoint, ToolError,
-    authenticate_to_sage, list_agent_tools, read_message, server_config, tool_error, write_message,
+    AgentToken, ClientStream, HandshakeError, LauncherAnswer, LauncherEndpoint, MAX_ANSWER_LEN,
+    MAX_REQUEST_LEN, ToolError, authenticate_to_sage, list_agent_tools, read_message,
+    server_config, tool_error, write_message,
 };
 
 /// The variable the launcher reads its agent's token from.
@@ -33,7 +38,7 @@ pub async fn run_agent_launcher(
     version: String,
 ) -> anyhow::Result<()> {
     let launcher = AgentLauncher {
-        endpoint: LauncherEndpoint::new(root),
+        root: root.to_path_buf(),
         token: token.and_then(|token| AgentToken::parse(token.trim())),
         version,
         answer_timeout: ANSWER_TIMEOUT,
@@ -45,7 +50,7 @@ pub async fn run_agent_launcher(
 /// Answers what it can by itself, so that a client can start before Sage does.
 #[derive(Clone)]
 struct AgentLauncher {
-    endpoint: LauncherEndpoint,
+    root: PathBuf,
     token: Option<AgentToken>,
     version: String,
     answer_timeout: Duration,
@@ -61,8 +66,10 @@ impl AgentLauncher {
         };
 
         let connect = async {
-            let mut stream = self.endpoint.connect().await.map_err(|_| {
-                let problem = self.endpoint.problem();
+            // The drive it's on may not have been there before.
+            let endpoint = LauncherEndpoint::new(&self.root);
+            let mut stream = endpoint.connect().await.map_err(|_| {
+                let problem = endpoint.problem();
                 problem.map_or_else(unavailable, |problem| {
                     ToolError::new("sage_unavailable", problem)
                 })
@@ -79,7 +86,7 @@ impl AgentLauncher {
     async fn call(&self, request: &CallToolRequestParams) -> Result<LauncherAnswer, ToolError> {
         let mut stream = self.connect().await?;
         let exchange = async {
-            match write_message(&mut stream, request).await {
+            match write_message(&mut stream, request, MAX_REQUEST_LEN).await {
                 // Found out before anything was sent.
                 Err(err) if err.kind() == io::ErrorKind::InvalidData => {
                     return Err(ToolError::new(
@@ -89,7 +96,9 @@ impl AgentLauncher {
                 }
                 result => result.map_err(|_| unanswered())?,
             }
-            read_message(&mut stream).await.map_err(|_| unanswered())
+            read_message(&mut stream, MAX_ANSWER_LEN)
+                .await
+                .map_err(|_| unanswered())
         };
         timeout(self.answer_timeout, exchange)
             .await
@@ -163,7 +172,7 @@ impl ServerHandler for AgentLauncher {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{fs, sync::Arc};
 
     use sage::Sage;
     use sage_auth::{Capability, Gate, WalletScope};
@@ -231,7 +240,7 @@ mod tests {
             broker: AgentBroker::new(Gate::new(sage), store.clone(), Arc::new(NoHost)),
             store,
             launcher: AgentLauncher {
-                endpoint: LauncherEndpoint::new(dir.path()),
+                root: dir.path().to_path_buf(),
                 token: Some(token),
                 version: "test".to_string(),
                 answer_timeout: ANSWER_TIMEOUT,
@@ -277,6 +286,22 @@ mod tests {
             assert!(error);
             assert!(text.starts_with("sage_unavailable"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_data_directory_can_appear_after_the_launcher_starts() {
+        let mut f = empty(&[]).await;
+        let root = f.dir.path().join("drive");
+        f.launcher.root = root.clone();
+        assert!(f.call("get_permissions").await.0);
+
+        fs::create_dir(&root).unwrap();
+        let server = start_agent_server(f.broker.clone(), "test".to_string(), 0, &root)
+            .await
+            .unwrap();
+        let (error, text) = f.call("get_permissions").await;
+        assert!(!error, "{text}");
+        server.stop().await;
     }
 
     #[tokio::test]
@@ -345,13 +370,15 @@ mod tests {
     #[tokio::test]
     async fn an_answer_that_never_comes_may_have_gone_through() {
         let f = empty(&[]).await;
-        let mut listener = LauncherListener::bind(&f.launcher.endpoint).unwrap();
+        let mut listener =
+            LauncherListener::bind(&LauncherEndpoint::new(&f.launcher.root)).unwrap();
         let server = async {
             let mut stream = listener.accept().await.unwrap();
             crate::authenticate_launcher(&mut stream, &f.store)
                 .await
                 .unwrap();
-            let _: CallToolRequestParams = read_message(&mut stream).await.unwrap();
+            let _: CallToolRequestParams =
+                read_message(&mut stream, MAX_REQUEST_LEN).await.unwrap();
         };
         let ((error, text), ()) = tokio::join!(f.call("send_xch"), server);
         assert!(error);
@@ -363,7 +390,8 @@ mod tests {
     async fn a_sage_that_hangs_is_given_up_on() {
         let mut f = empty(&[]).await;
         f.launcher.answer_timeout = Duration::from_millis(200);
-        let mut listener = LauncherListener::bind(&f.launcher.endpoint).unwrap();
+        let mut listener =
+            LauncherListener::bind(&LauncherEndpoint::new(&f.launcher.root)).unwrap();
         let hang = async {
             let mut stream = listener.accept().await.unwrap();
             crate::authenticate_launcher(&mut stream, &f.store)
@@ -383,7 +411,7 @@ mod tests {
     async fn a_request_that_is_too_large_is_not_said_to_have_gone_through() {
         let f = empty(&[]).await;
         let server = f.start().await;
-        let Value::Object(arguments) = json!({ "message": "a".repeat(40 << 20) }) else {
+        let Value::Object(arguments) = json!({ "message": "a".repeat(MAX_REQUEST_LEN) }) else {
             unreachable!()
         };
         let request = CallToolRequestParams::new("sign_message").with_arguments(arguments);
@@ -397,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_data_path_is_explained() {
         let mut f = empty(&[]).await;
-        f.launcher.endpoint = LauncherEndpoint::new(&f.dir.path().join("long".repeat(40)));
+        f.launcher.root = f.dir.path().join("long".repeat(40));
         let (error, text) = f.call("get_permissions").await;
         assert!(error);
         if cfg!(unix) {
@@ -416,7 +444,7 @@ mod tests {
             broker: f.broker.clone(),
             version: "test".to_string(),
         };
-        let listener = LauncherListener::bind(&f.launcher.endpoint).unwrap();
+        let listener = LauncherListener::bind(&LauncherEndpoint::new(&f.launcher.root)).unwrap();
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(serve_launchers(
             listener,
