@@ -5,6 +5,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Cross2Icon } from '@radix-ui/react-icons';
 import * as React from 'react';
 
+import { useBackgroundImage } from '@/hooks/useBackgroundImage';
 import { cn } from '@/lib/utils';
 import { useTheme } from 'theme-o-rama';
 
@@ -48,12 +49,11 @@ const DialogContent = React.forwardRef<
   }
 >(({ className, children, style, closeDisabled, ...props }, ref) => {
   const { currentTheme } = useTheme();
+  const background = useBackgroundImage(currentTheme?.backgroundImage);
 
   // Apply theme-aware background styles
   const themeStyles: React.CSSProperties = {
-    backgroundImage: currentTheme?.backgroundImage
-      ? `url(${currentTheme.backgroundImage})`
-      : undefined,
+    backgroundImage: background ? `url("${background.still}")` : undefined,
     backgroundSize: currentTheme?.backgroundImage ? 'cover' : undefined,
     backgroundPosition: currentTheme?.backgroundImage ? 'center' : undefined,
     backgroundRepeat: currentTheme?.backgroundImage ? 'no-repeat' : undefined,

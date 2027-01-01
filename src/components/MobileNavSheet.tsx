@@ -1,5 +1,6 @@
 import { useInsets } from '@/contexts/SafeAreaContext';
 import { useWallet } from '@/contexts/WalletContext';
+import { useBackgroundImage } from '@/hooks/useBackgroundImage';
 import { t } from '@lingui/core/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import { Menu } from 'lucide-react';
@@ -14,6 +15,7 @@ export function MobileNavSheet() {
   const insets = useInsets();
   const { wallet } = useWallet();
   const { currentTheme } = useTheme();
+  const background = useBackgroundImage(currentTheme?.backgroundImage);
 
   const isMobile = platform() === 'ios' || platform() === 'android';
 
@@ -50,7 +52,7 @@ export function MobileNavSheet() {
             ? `${insets.bottom + 16}px`
             : 'env(safe-area-inset-bottom)',
           ...(currentTheme?.backgroundImage && {
-            backgroundImage: `url(${currentTheme.backgroundImage})`,
+            backgroundImage: background && `url("${background.still}")`,
             backgroundSize: 'cover',
             backgroundPosition: 'center',
             backgroundRepeat: 'no-repeat',

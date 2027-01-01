@@ -9,6 +9,9 @@ vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
 vi.mock('@/hooks/useInitialization', () => ({
   default: () => ({ initialized: true, startupError: null }),
 }));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ onFocusChanged: async () => () => undefined }),
+}));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async () => vi.fn(),
 }));
