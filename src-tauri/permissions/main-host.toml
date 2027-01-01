@@ -184,6 +184,7 @@ commands.allow = [
     "apps_get_auto_update_enabled",
     "apps_set_auto_update_enabled",
     "agents_get_server_status",
+    "agents_get_launcher_command",
     "agents_start_server",
     "agents_stop_server",
     "agents_set_run_on_startup",

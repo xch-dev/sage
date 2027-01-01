@@ -1,12 +1,19 @@
-use std::{collections::BTreeSet, fmt, future::Future, path::Path, pin::Pin, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+};
 
 use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
     Agent, AgentBroker, AgentCapabilityView, AgentEdit, AgentServerHandle, AgentServerSettings,
     AgentStore, AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, Decision,
-    PendingAgentApproval, ResolveError, UpdatedAgent, grantable_capabilities, start_agent_server,
-    unix_timestamp_ms,
+    LauncherEndpoint, PendingAgentApproval, ResolveError, UpdatedAgent, grantable_capabilities,
+    start_agent_server, unix_timestamp_ms,
 };
 use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
@@ -16,7 +23,10 @@ use tokio::sync::{Mutex, mpsc};
 use tracing::error;
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+use crate::AppImage;
 use crate::{
+    AgentLauncherCommand, Installation,
     app_state::AppState,
     error::{Error, Result},
 };
@@ -145,6 +155,8 @@ pub struct AgentsState {
     broker: Option<AgentBroker>,
     store: Option<AgentStore>,
     open_error: Option<String>,
+    /// Sage's data directory, where launchers find the server.
+    root: PathBuf,
     server: Mutex<AgentServerState>,
 }
 
@@ -165,6 +177,7 @@ impl AgentsState {
                 .map(|store| AgentBroker::new(gate, store, host)),
             store,
             open_error,
+            root: path.to_path_buf(),
             server: Mutex::default(),
         }
     }
@@ -284,10 +297,14 @@ fn status_without_store(reason: String) -> AgentServerStatus {
     }
 }
 
-fn server_starter(app_handle: &AppHandle, broker: &AgentBroker) -> impl FnOnce(u16) -> ServerStart {
-    let broker = broker.clone();
+fn server_starter(
+    app_handle: &AppHandle,
+    broker: &AgentBroker,
+    root: &Path,
+) -> impl FnOnce(u16) -> ServerStart + use<> {
+    let (broker, root) = (broker.clone(), root.to_path_buf());
     let version = app_handle.package_info().version.to_string();
-    move |port| Box::pin(start_agent_server(broker, version, port))
+    move |port| Box::pin(async move { start_agent_server(broker, version, port, &root).await })
 }
 
 /// Drops deleted wallets from agent scopes, now and whenever one is deleted. Importing a wallet
@@ -319,7 +336,7 @@ pub async fn start_agent_server_on_startup(app_handle: AppHandle) {
 
     forget_deleted_wallets(&app_handle.state::<AppState>(), store).await;
 
-    let start = server_starter(&app_handle, broker);
+    let start = server_starter(&app_handle, broker, &state.root);
     let mut server = state.server.lock().await;
     if let Err(err) = server.start_on_startup(store, start).await {
         error!("failed to start agent server: {err:#}");
@@ -339,6 +356,34 @@ pub async fn agents_get_server_status(state: State<'_, AgentsState>) -> Result<A
     Ok(server.status(settings))
 }
 
+/// How a client that starts its MCP servers as programs, such as Claude Desktop, starts Sage's.
+#[command]
+#[specta]
+#[allow(clippy::needless_pass_by_value)] // Required by Tauri
+pub fn agents_get_launcher_command(
+    app_handle: AppHandle,
+    state: State<'_, AgentsState>,
+) -> Result<AgentLauncherCommand> {
+    if let Some(problem) = LauncherEndpoint::new(&state.root).problem() {
+        return Err(error(ErrorKind::Internal, problem));
+    }
+
+    #[cfg(target_os = "linux")]
+    let appimage = {
+        let env = app_handle.env();
+        let (file, unpacked) = (env.appimage, env.appdir);
+        file.zip(unpacked).map(|(file, unpacked)| AppImage {
+            file: file.into(),
+            unpacked: unpacked.into(),
+        })
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (appimage, _) = (None, app_handle);
+
+    let launcher = Installation::current(appimage).and_then(Installation::launcher);
+    launcher.map_err(internal)
+}
+
 /// Starts the server until it's stopped or Sage closes.
 #[command]
 #[specta]
@@ -347,7 +392,7 @@ pub async fn agents_start_server(
     state: State<'_, AgentsState>,
 ) -> Result<()> {
     let broker = state.broker()?;
-    let start = server_starter(&app_handle, broker);
+    let start = server_starter(&app_handle, broker, &state.root);
     let mut server = state.server.lock().await;
     server.start(broker.store(), start).await.map_err(internal)
 }
@@ -649,7 +694,12 @@ mod tests {
     /// Starts servers for a wallet that no test uses.
     fn starter(broker: &AgentBroker) -> impl FnOnce(u16) -> ServerStart + use<> {
         let broker = broker.clone();
-        move |port| Box::pin(start_agent_server(broker, "test".to_string(), port))
+        move |port| {
+            Box::pin(async move {
+                let root = tempdir()?;
+                start_agent_server(broker, "test".to_string(), port, root.path()).await
+            })
+        }
     }
 
     struct NoHost;

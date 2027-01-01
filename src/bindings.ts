@@ -578,6 +578,12 @@ async agentsGetServerStatus() : Promise<AgentServerStatus> {
     return await TAURI_INVOKE("agents_get_server_status");
 },
 /**
+ * How a client that starts its MCP servers as programs, such as Claude Desktop, starts Sage's.
+ */
+async agentsGetLauncherCommand() : Promise<AgentLauncherCommand> {
+    return await TAURI_INVOKE("agents_get_launcher_command");
+},
+/**
  * Starts the server until it's stopped or Sage closes.
  */
 async agentsStartServer() : Promise<null> {
@@ -813,6 +819,14 @@ grantedByDefault: boolean }
  */
 export type AgentEdit = { name: string; capabilities: Capability[]; walletScope: WalletScope; canRequestPermissions: boolean }
 export type AgentGrantBody = { kind: "permissionGrants"; capabilities: AgentCapabilityView[] }
+/**
+ * How an MCP client starts Sage as an agent's server.
+ */
+export type AgentLauncherCommand = { command: string; args: string[]; 
+/**
+ * The data directory, when it isn't the default one.
+ */
+root: string | null }
 export type AgentServerStatus = { 
 /**
  * The port the server is listening on, while it runs.

@@ -67,6 +67,37 @@ jobs:
       - name: Fmt
         run: cargo fmt --all -- --files-with-diff --check
 
+  # Agents connect through a named pipe on Windows, which the Tests job can't cover.
+  windows-launcher:
+    name: Windows launcher tests
+    runs-on: windows-2022
+    env:
+      # Builds the program without a console, as it ships.
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-launcher
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Windows dependencies
+        run: |
+          choco install nasm
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Bindgen CLI
+        run: cargo install bindgen-cli --locked
+
+      - name: Test the named pipe
+        run: cargo test -p sage-mcp --lib launcher
+
+      - name: Test the program
+        run: cargo test -p sage-tauri --test launcher
+
   build:
     name: ${{ matrix.platform_name }}
     runs-on: ${{ matrix.platform }}
@@ -345,7 +376,7 @@ jobs:
   required:
     name: Required checks
     if: ${{ always() }}
-    needs: [tests, build, build-mobile, npm]
+    needs: [tests, windows-launcher, build, build-mobile, npm]
     runs-on: ubuntu-latest
     steps:
       - name: Check results

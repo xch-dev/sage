@@ -150,6 +150,11 @@ export function AgentSettings() {
     }
   };
 
+  const setRunOnStartup = (runOnStartup: boolean) =>
+    changeServer(() => commands.agentsSetRunOnStartup(runOnStartup), {
+      verify: true,
+    });
+
   // Doesn't lock the controls, since clicking one of them is what saves the port.
   const savePort = (port: number) => {
     commands.agentsSetServerPort(port).catch(addError).finally(refreshStatus);
@@ -221,11 +226,7 @@ export function AgentSettings() {
           <Switch
             checked={status?.runOnStartup ?? false}
             disabled={serverLocked}
-            onCheckedChange={(checked) =>
-              changeServer(() => commands.agentsSetRunOnStartup(checked), {
-                verify: true,
-              })
-            }
+            onCheckedChange={setRunOnStartup}
           />
         }
       />
@@ -324,6 +325,9 @@ export function AgentSettings() {
         definitions={definitions ?? []}
         runningPort={status?.runningPort ?? null}
         savedPort={status?.port ?? DEFAULT_AGENT_PORT}
+        runOnStartup={status?.runOnStartup ?? false}
+        onRunOnStartupChange={setRunOnStartup}
+        serverLocked={serverLocked}
         currentFingerprint={wallet?.fingerprint}
         onChanged={refreshAgents}
       />
@@ -364,6 +368,9 @@ interface AgentDialogProps {
   definitions: AgentCapabilityView[];
   runningPort: number | null;
   savedPort: number;
+  runOnStartup: boolean;
+  onRunOnStartupChange: (runOnStartup: boolean) => void;
+  serverLocked: boolean;
   currentFingerprint?: number;
   onChanged: () => void;
 }
@@ -375,6 +382,9 @@ function AgentDialog({
   definitions,
   runningPort,
   savedPort,
+  runOnStartup,
+  onRunOnStartupChange,
+  serverLocked,
   currentFingerprint,
   onChanged,
 }: AgentDialogProps) {
@@ -508,6 +518,9 @@ function AgentDialog({
             token={token}
             runningPort={runningPort}
             savedPort={savedPort}
+            runOnStartup={runOnStartup}
+            onRunOnStartupChange={onRunOnStartupChange}
+            serverLocked={serverLocked}
             agentName={agentName}
             replaced={agent !== null}
           />

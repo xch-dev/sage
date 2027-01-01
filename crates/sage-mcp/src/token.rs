@@ -11,11 +11,19 @@ pub struct AgentToken(String);
 
 impl AgentToken {
     pub fn generate() -> Self {
-        let mut bytes = [0u8; 32];
-        SysRng
-            .try_fill_bytes(&mut bytes)
-            .expect("failed to read OS randomness");
+        Self::from_bytes(random_bytes())
+    }
+
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(format!("{TOKEN_PREFIX}{}", hex::encode(bytes)))
+    }
+
+    /// The random part of the token.
+    pub(crate) fn bytes(&self) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(&self.0[TOKEN_PREFIX.len()..], &mut bytes)
+            .expect("a token's body is 32 bytes of hex");
+        bytes
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -36,6 +44,14 @@ impl AgentToken {
     }
 }
 
+pub(crate) fn random_bytes() -> [u8; 32] {
+    let mut bytes = [0; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("failed to read OS randomness");
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +62,7 @@ mod tests {
         assert!(t.expose().starts_with("sage_agent_"));
         assert_eq!(t.expose().len(), 11 + 64);
         assert_eq!(AgentToken::parse(t.expose()).unwrap().hash(), t.hash());
+        assert_eq!(AgentToken::from_bytes(t.bytes()).expose(), t.expose());
     }
 
     #[test]

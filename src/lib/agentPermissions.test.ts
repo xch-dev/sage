@@ -13,6 +13,8 @@ import {
   hasSelectableWallet,
   hasUnsavedAgentChanges,
   initialAgentCapabilities,
+  claudeDesktopConfig,
+  claudeDesktopConfigPath,
   mcpClientSnippets,
   replaceGroupCapabilities,
   toEditorDefinitions,
@@ -221,6 +223,50 @@ describe('hasUnsavedAgentChanges', () => {
     expect(hasUnsavedAgentChanges(agent, 'agent', null, scope, false)).toBe(
       true,
     );
+  });
+});
+
+describe('claudeDesktopConfig', () => {
+  const launcher = {
+    command: 'C:\\Program Files\\Sage\\sage-tauri.exe',
+    args: ['--mcp'],
+    root: null,
+  };
+
+  it('starts Sage with the token in its environment, not its arguments', () => {
+    expect(JSON.parse(claudeDesktopConfig('secret', launcher))).toEqual({
+      mcpServers: {
+        sage: {
+          command: launcher.command,
+          args: ['--mcp'],
+          env: { SAGE_AGENT_TOKEN: 'secret' },
+        },
+      },
+    });
+  });
+
+  it('names the data directory when it is not the default one', () => {
+    const config = claudeDesktopConfig('secret', { ...launcher, root: '/d' });
+    expect(JSON.parse(config).mcpServers.sage.env).toEqual({
+      SAGE_AGENT_TOKEN: 'secret',
+      SAGE_ROOT: '/d',
+    });
+  });
+});
+
+describe('claudeDesktopConfigPath', () => {
+  it.each([
+    [
+      'macos',
+      '~/Library/Application Support/Claude/claude_desktop_config.json',
+    ],
+    [
+      'windows',
+      '%LOCALAPPDATA%\\Claude-Data\\claude_pzs8sxrjxfjjc\\claude_desktop_config.json',
+    ],
+    ['linux', '~/.config/Claude/claude_desktop_config.json'],
+  ])('finds the config on %s', (platform, path) => {
+    expect(claudeDesktopConfigPath(platform)).toBe(path);
   });
 });
 

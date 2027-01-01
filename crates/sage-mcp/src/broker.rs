@@ -387,6 +387,12 @@ impl AgentBroker {
         &self.0.store
     }
 
+    /// How many clones there are, each held by something still running.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     pub(crate) fn source(&self, token_hash: &str) -> Arc<dyn CallerSource> {
         Arc::new(self.caller(token_hash))
     }
