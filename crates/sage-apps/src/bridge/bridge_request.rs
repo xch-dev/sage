@@ -99,7 +99,7 @@ pub(crate) async fn process_after_approval(
 
     emit_system_runtime_event_to_listeners(app_handle, apps_state, approvals_changed_event).await;
 
-    // It may have been closed or reloaded just now, before its approvals were cancelled.
+    // It may have been closed or reloaded since the approval was taken.
     if !apps_state.bridge.page_is_open(&pending.data) {
         return Err("The app was closed or reloaded after it asked".to_string());
     }

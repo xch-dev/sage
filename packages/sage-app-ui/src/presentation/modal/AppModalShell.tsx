@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   useCallback,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -41,6 +42,7 @@ export function AppModalShell({
   const bodyRef = useRef<HTMLElement | null>(null);
   // Until it's measured, so that the cue doesn't flash over content that fits.
   const [scrolledToEnd, setScrolledToEnd] = useState(true);
+  const titleId = useId();
   const isLinux = platform() === 'linux';
 
   const updateScrolledToEnd = useCallback(() => {
@@ -111,7 +113,10 @@ export function AppModalShell({
               {appName}
             </div>
 
-            <h1 className='mt-0.5 truncate text-lg font-semibold text-foreground'>
+            <h1
+              id={titleId}
+              className='mt-0.5 truncate text-lg font-semibold text-foreground'
+            >
               {title}
             </h1>
           </div>
@@ -122,6 +127,7 @@ export function AppModalShell({
           onScroll={updateScrolledToEnd}
           // Lets the keyboard scroll it.
           tabIndex={requireScrollEnd ? 0 : undefined}
+          aria-labelledby={titleId}
           className={[
             'min-h-0 overflow-auto',
             isLinux ? 'flex-1' : '',

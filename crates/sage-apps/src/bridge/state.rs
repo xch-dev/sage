@@ -166,12 +166,17 @@ pub(crate) async fn list_pending_approvals(
 }
 
 /// Removes an approval. Whoever gets it answers it, so the user's decision and the expiry can't
-/// both answer one.
+/// both answer one. One whose page is gone stays for [`cancel_closed_pages`] to remove.
 pub(crate) async fn take_pending_approval(
     bridge: &BridgeState,
     approval_id: &str,
 ) -> Option<Pending<PendingAppApproval>> {
-    bridge.pending_approvals.lock().await.take(approval_id)
+    let mut queue = bridge.pending_approvals.lock().await;
+    let pending = queue.iter().find(|pending| pending.id() == approval_id)?;
+    if !bridge.page_is_open(&pending.data) {
+        return None;
+    }
+    queue.take(approval_id)
 }
 
 async fn drain_for_network_change(bridge: &BridgeState) -> Vec<Pending<PendingAppApproval>> {
@@ -213,8 +218,13 @@ pub(crate) async fn cancel_approvals_on_network_change(
         }
     }
 
+    refresh_approval_window(app_handle, apps_state).await;
+}
+
+/// Shows the approvals that are left, after Sage removed some itself.
+async fn refresh_approval_window(app_handle: &AppHandle, apps_state: &State<'_, AppsHostState>) {
     if let Err(err) = sync_bridge_approval_runtime(app_handle, apps_state).await {
-        comms_debug!("approval_cancel:sync_failed error={err}");
+        comms_debug!("approval_window:sync_failed error={err}");
     }
     emit_bridge_approvals_changed(app_handle, apps_state).await;
 }
@@ -271,10 +281,7 @@ async fn cancel_closed_pages(
         "App {app_id} was closed or reloaded, cancelling {cancelled} waiting request(s)"
     );
 
-    if let Err(err) = sync_bridge_approval_runtime(app_handle, apps_state).await {
-        comms_debug!("approval_cancel:sync_failed error={err}");
-    }
-    emit_bridge_approvals_changed(app_handle, apps_state).await;
+    refresh_approval_window(app_handle, apps_state).await;
 }
 
 /// Hold the guard until the runtime matches this snapshot. A later cancellation or
@@ -353,11 +360,7 @@ async fn approval_expiry_loop(app_handle: AppHandle) {
         }
 
         if any_expired {
-            if let Err(err) = sync_bridge_approval_runtime(&app_handle, &apps_state).await {
-                comms_debug!("approval_expiry:sync_failed error={}", err);
-            }
-
-            emit_bridge_approvals_changed(&app_handle, &apps_state).await;
+            refresh_approval_window(&app_handle, &apps_state).await;
         }
 
         let next_expiry = {
@@ -645,8 +648,7 @@ mod tests {
         assert!(receiver.await.is_err());
         assert_eq!(waiting_apps(&bridge).await, ["other", "app"]);
         assert!(drain_closed_pages(&bridge, "app").await.is_empty());
-        let fresh = take_pending_approval(&bridge, &fresh).await.unwrap();
-        assert!(bridge.page_is_open(&fresh.data));
+        assert!(take_pending_approval(&bridge, &fresh).await.is_some());
     }
 
     #[tokio::test]
@@ -660,7 +662,7 @@ mod tests {
             write_pending_approval(&bridge, None, late).await,
             Err(QueueError::PageClosed)
         );
-        let old = take_pending_approval(&bridge, &old).await.unwrap();
-        assert!(!bridge.page_is_open(&old.data));
+        assert!(take_pending_approval(&bridge, &old).await.is_none());
+        assert_eq!(drain_closed_pages(&bridge, "app").await[0].id(), old);
     }
 }
