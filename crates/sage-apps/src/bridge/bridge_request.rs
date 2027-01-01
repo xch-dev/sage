@@ -8,15 +8,15 @@ use tokio::time::timeout;
 use crate::{
     AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
-    BridgeTools, PendingAppApproval, QueueError, ResolveBridgeApprovalArgs,
+    BridgeTools, PendingAppApproval, QueueError, RequestGeneration, ResolveBridgeApprovalArgs,
     RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
     SharedSageApp, StartedAppCall, SystemBridgeCapability, UserBridgeCapability, WalletCall,
-    assert_bridge_origin, bridge_subscription, comms_debug, emit_bridge_response_to_app,
-    emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
-    ensure_approval_expiry_loop, finish_app_call, get_system_capability_definition,
-    get_user_capability_definition, list_pending_approvals, resolve_app, run_app_method,
-    start_app_call, subscribe_bridge, sync_bridge_approval_runtime, take_pending_approval,
-    unix_timestamp_ms, write_pending_approval,
+    app_id_from_webview_label, assert_bridge_origin, bridge_subscription, comms_debug,
+    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
+    ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, finish_app_call,
+    get_system_capability_definition, get_user_capability_definition, list_pending_approvals,
+    resolve_app, run_app_method, start_app_call, subscribe_bridge, sync_bridge_approval_runtime,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -30,10 +30,11 @@ pub(crate) async fn process(
         return Ok(result);
     }
 
+    // Read first, so that a request whose page is replaced meanwhile counts as the old page's.
     let generation = app_handle
         .state::<AppsHostState>()
         .bridge
-        .network_generation();
+        .generation(app_id_from_webview_label(webview.label()).unwrap_or_default());
     let origin = match assert_origin(&app_handle, webview.label(), registry_kind).await {
         Ok(origin) => origin,
         Err(err) => {
@@ -98,6 +99,11 @@ pub(crate) async fn process_after_approval(
 
     emit_system_runtime_event_to_listeners(app_handle, apps_state, approvals_changed_event).await;
 
+    // It may have been closed or reloaded since the approval was taken.
+    if !apps_state.bridge.page_is_open(&pending.data) {
+        return Err("The app was closed or reloaded after it asked".to_string());
+    }
+
     let app = resolve_app(app_handle, &app_id)
         .await
         .map_err(|err| format!("Failed to resolve app: {err}"))?;
@@ -148,7 +154,7 @@ async fn process_shared(
     origin: &BridgeOrigin,
     registry_kind: BridgeRegistryKind,
     request: &RustBridgeRequest,
-    generation: u64,
+    generation: RequestGeneration,
 ) -> Result<RustBridgeInvokeResult, String> {
     let registry = BridgeRegistry::new(registry_kind);
 
@@ -335,7 +341,7 @@ async fn request_approval(
     registry_kind: BridgeRegistryKind,
     request: &RustBridgeRequest,
     approval: RustBridgeApprovalRequest,
-    generation: u64,
+    generation: RequestGeneration,
     wallet_call: Option<(ApprovalRequest, WalletCall)>,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
@@ -351,6 +357,7 @@ async fn request_approval(
     let (needed, call) = wallet_call.unzip();
     let data = PendingAppApproval {
         app_id: origin.app.id(),
+        generation,
         registry_kind,
         approval,
         request: request.clone(),
@@ -358,15 +365,20 @@ async fn request_approval(
         waiting_request,
     };
 
-    let approval_id = match write_pending_approval(&apps_state.bridge, generation, needed, data)
-        .await
-    {
+    let approval_id = match write_pending_approval(&apps_state.bridge, needed, data).await {
         Ok(id) => id,
         Err(QueueError::NetworkChanged) => {
             return Ok(RustBridgeInvokeResult::error(
                 &request.id,
                 "wallet_changed",
                 "The network changed while preparing the approval",
+            ));
+        }
+        Err(QueueError::PageClosed) => {
+            return Ok(RustBridgeInvokeResult::error(
+                &request.id,
+                "app_closed",
+                "The app was closed or reloaded while preparing the approval",
             ));
         }
         Err(QueueError::TooManyPending) => {

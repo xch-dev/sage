@@ -10,12 +10,12 @@ use uuid::Uuid;
 
 use crate::{
     AppsHostState, BeforeStopEvent, GetRuntimeError, RuntimeChangeSet, SageAppRuntimeRecord,
-    SharedRuntime, emit_runtime_manager_runtimes_changed, emit_user_runtime_event_to_app_id,
-    find_active_taskbar_runtime, find_runtime_by_runtime_id_optional,
-    find_runtime_id_by_app_id_optional, find_webview_in_sage_window, get_runtime_by_app_id,
-    remove_before_stop_listeners_by_app_id, remove_bridge_subscriptions, remove_pending_stop_ready,
-    remove_runtime_by_runtime_id, remove_runtime_id_by_app_id, sync_modal_runtime_visibility,
-    write_pending_stop_ready,
+    SharedRuntime, cancel_approvals_on_close, emit_runtime_manager_runtimes_changed,
+    emit_user_runtime_event_to_app_id, find_active_taskbar_runtime,
+    find_runtime_by_runtime_id_optional, find_runtime_id_by_app_id_optional,
+    find_webview_in_sage_window, get_runtime_by_app_id, remove_before_stop_listeners_by_app_id,
+    remove_bridge_subscriptions, remove_pending_stop_ready, remove_runtime_by_runtime_id,
+    remove_runtime_id_by_app_id, sync_modal_runtime_visibility, write_pending_stop_ready,
 };
 
 const BEFORE_STOP_TIMEOUT_MS: u64 = 5_000;
@@ -114,6 +114,8 @@ pub(super) async fn close_runtime_internal_with_reason(
         return;
     };
 
+    cancel_approvals_on_close(app, apps_state, app_id).await;
+
     let _ = wait_for_before_stop_ack(app, apps_state, &runtime).await;
 
     let webview_label = runtime.app().webview_label();
@@ -127,6 +129,8 @@ pub(super) async fn close_runtime_internal_with_reason(
     remove_runtime_by_runtime_id(apps_state, &runtime_id).await;
     remove_runtime_id_by_app_id(apps_state, app_id).await;
     remove_before_stop_listeners_by_app_id(apps_state, app_id).await;
+    // It may have asked for more while it was stopping.
+    cancel_approvals_on_close(app, apps_state, app_id).await;
     emit_runtime_manager_runtimes_changed(app, apps_state).await;
 }
 

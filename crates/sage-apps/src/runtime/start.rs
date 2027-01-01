@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use specta::Type;
-use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, State, WebviewBuilder, WebviewUrl, Wry};
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewBuilder, WebviewUrl, Wry,
+};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 use crate::SageAppStorage;
@@ -16,10 +18,11 @@ use crate::{
     AppMutationManager, AppPresentation, AppsHostState, CreateInstalledRuntimeArgs,
     OriginCleanupRuntimeTarget, ResolvedApp, RuntimeChangeSet, SageAppRuntimeMode,
     SageAppRuntimeRecord, SageAppRuntimeRecordView, SageAppRuntimeVisibility, SharedRuntime,
-    SharedSageApp, build_entry_src, close_runtime_internal, emit_runtime_manager_runtimes_changed,
-    focus_taskbar_runtime, get_sage_window, get_webview_in_sage_window, is_allowed_app_url,
-    remove_runtime_by_runtime_id, remove_runtime_id_by_app_id, resolve_app,
-    rotate_app_storage_and_origin, sandbox, sync_modal_runtime_visibility, write_runtime,
+    SharedSageApp, build_entry_src, cancel_approvals_on_page_load, close_runtime_internal,
+    emit_runtime_manager_runtimes_changed, focus_taskbar_runtime, get_sage_window,
+    get_webview_in_sage_window, is_allowed_app_url, remove_runtime_by_runtime_id,
+    remove_runtime_id_by_app_id, resolve_app, rotate_app_storage_and_origin, sandbox,
+    sync_modal_runtime_visibility, write_runtime,
 };
 
 #[derive(Debug, Type)]
@@ -195,6 +198,7 @@ async fn create_runtime_for_app(
     let shared_runtime = write_runtime(apps_state, runtime).await;
 
     let runtime_for_nav = shared_runtime.clone();
+    let app_id = app.id();
     let builder = WebviewBuilder::new(
         webview_label.clone(),
         WebviewUrl::CustomProtocol(build_entry_src(&app, args.query.clone())),
@@ -203,6 +207,12 @@ async fn create_runtime_for_app(
     .transparent(!cfg!(target_os = "linux") || !is_modal)
     .on_navigation(move |url| {
         runtime_for_nav.with_runtime(|runtime| is_allowed_app_url(url, &runtime.app()))
+    })
+    // Fires once the new page replaces the old one and before its scripts run, whoever reloads it.
+    .on_page_load(move |webview, payload| {
+        if payload.event() == PageLoadEvent::Started {
+            cancel_approvals_on_page_load(webview.app_handle(), &app_id);
+        }
     })
     .on_new_window(move |_url, _features| NewWindowResponse::Deny);
 

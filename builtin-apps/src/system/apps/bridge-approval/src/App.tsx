@@ -13,6 +13,7 @@ import {
   type SageAppRuntimeRecordView,
 } from 'sage-system-app-sdk';
 import { Clock } from 'lucide-react';
+import { useApproveGuard } from './useApproveGuard';
 
 function appNameFromRuntime(
   runtime: SageAppRuntimeRecordView | null,
@@ -133,6 +134,7 @@ export function App() {
     activeApproval?.approvalId ?? null,
     activeApproval?.approval ?? null,
   );
+  const guard = useApproveGuard(activeApproval?.approvalId ?? null);
   const pendingForActiveAppCount = activeApprovals.length;
   const queuedApprovalCount = Math.max(0, pendingForActiveAppCount - 1);
 
@@ -146,6 +148,7 @@ export function App() {
 
   async function resolve(approved: boolean) {
     if (!activeApproval || working) return;
+    if (approved && !guard.canApprove) return;
 
     const decided = decision.decide();
     if (approved && decided.error !== null) {
@@ -222,11 +225,21 @@ export function App() {
 
   return (
     <AppModalShell
+      // Each request starts at the top, with its own scroll position to reach.
+      key={activeApproval.approvalId}
       title={approvalTitle(activeApproval.approval.kind)}
       appName={activeAppName}
       appIcon={activeAppIcon}
+      requireScrollEnd
+      onScrollEndChange={guard.onScrollEndChange}
       footer={
         <div className='flex items-center justify-end gap-3'>
+          {guard.readToEnd ? null : (
+            <div className='mr-auto text-xs text-muted-foreground'>
+              Scroll to the end to approve.
+            </div>
+          )}
+
           <div className='flex items-center gap-2'>
             <button
               type='button'
@@ -239,7 +252,7 @@ export function App() {
 
             <button
               type='button'
-              disabled={working || !decision.canApprove}
+              disabled={working || !guard.canApprove || !decision.canApprove}
               onClick={() => void resolve(true)}
               className='rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50'
             >
