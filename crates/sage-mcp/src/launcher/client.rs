@@ -179,7 +179,7 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
     use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split},
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex, split},
         sync::{RwLock, oneshot},
         time::sleep,
     };
@@ -419,6 +419,20 @@ mod tests {
         assert!(error);
         assert!(text.starts_with("invalid_request"), "{text}");
         assert!(text.contains("wasn't sent"), "{text}");
+        server.stop().await;
+    }
+
+    /// Doesn't wait for the rest of it.
+    #[tokio::test]
+    async fn sage_hangs_up_on_a_request_that_is_too_large() {
+        let f = empty(&[]).await;
+        let server = f.start().await;
+        let mut stream = f.launcher.connect().await.unwrap();
+        let len = u32::try_from(MAX_REQUEST_LEN).unwrap() + 1;
+        stream.write_u32(len).await.unwrap();
+
+        let hung_up = timeout(Duration::from_secs(10), stream.read_u8()).await;
+        hung_up.expect("it hangs up").unwrap_err();
         server.stop().await;
     }
 

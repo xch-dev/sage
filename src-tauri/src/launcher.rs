@@ -34,26 +34,39 @@ pub struct AppImage {
 #[derive(Debug, Default)]
 pub struct Installation {
     pub executable: PathBuf,
-    pub appimage: Option<AppImage>,
+    pub appimage: Option<PathBuf>,
     pub flatpak_id: Option<String>,
     pub root: Option<PathBuf>,
 }
 
 impl Installation {
     pub fn current(appimage: Option<AppImage>) -> anyhow::Result<Self> {
-        Ok(Self {
-            executable: env::current_exe().context("Sage couldn't find its own program")?,
-            appimage,
-            flatpak_id: env::var("FLATPAK_ID").ok(),
-            root: custom_root(),
-        })
+        let executable = env::current_exe().context("Sage couldn't find its own program")?;
+        let mut sage = Self::new(executable, appimage, env::var("FLATPAK_ID").ok());
+        sage.root = custom_root(sage.flatpak_id.is_some());
+        Ok(sage)
+    }
+
+    /// Ignores what another app that started Sage left behind, as that app mustn't get the token.
+    fn new(executable: PathBuf, appimage: Option<AppImage>, flatpak_id: Option<String>) -> Self {
+        // Sage's own path has no symlinks.
+        let inside = |dir: &Path| {
+            dir.canonicalize()
+                .is_ok_and(|dir| executable.starts_with(dir))
+        };
+        Self {
+            appimage: appimage
+                .filter(|appimage| inside(&appimage.unpacked))
+                .map(|appimage| appimage.file),
+            flatpak_id: flatpak_id.filter(|_| executable.starts_with("/app")),
+            executable,
+            root: None,
+        }
     }
 
     pub fn launcher(self) -> anyhow::Result<AgentLauncherCommand> {
         let root = self.root.as_deref().map(utf8).transpose()?;
-        // Another app that started Sage may have left its own variables, and mustn't get the token.
-        let in_flatpak = self.executable.starts_with("/app");
-        if let Some(id) = self.flatpak_id.filter(|_| in_flatpak) {
+        if let Some(id) = self.flatpak_id {
             return Ok(AgentLauncherCommand {
                 command: "flatpak".to_string(),
                 args: vec!["run".to_string(), id, AGENT_LAUNCHER_FLAG.to_string()],
@@ -67,24 +80,14 @@ impl Installation {
             bail!("Move Sage to your Applications folder and open it from there first.");
         }
 
-        let appimage = self.appimage.filter(|appimage| {
-            let unpacked = appimage.unpacked.canonicalize();
-            let unpacked = unpacked.as_ref().unwrap_or(&appimage.unpacked);
-            self.executable.starts_with(unpacked)
-        });
-
         // Linux adds this to the path once an update has replaced the running program.
-        if appimage.is_none() && self.executable.to_string_lossy().ends_with(" (deleted)") {
+        if self.appimage.is_none() && self.executable.to_string_lossy().ends_with(" (deleted)") {
             bail!("Sage was updated. Restart it first.");
         }
 
         Ok(AgentLauncherCommand {
             // An AppImage is unpacked somewhere else each time.
-            command: utf8(
-                appimage
-                    .as_ref()
-                    .map_or(&self.executable, |appimage| &appimage.file),
-            )?,
+            command: utf8(self.appimage.as_deref().unwrap_or(&self.executable))?,
             args: vec![AGENT_LAUNCHER_FLAG.to_string()],
             root,
         })
@@ -92,10 +95,8 @@ impl Installation {
 }
 
 /// The data directory if a client might not find it, as clients pass on few variables.
-fn custom_root() -> Option<PathBuf> {
-    let moved = cfg!(target_os = "linux")
-        && env::var_os("FLATPAK_ID").is_none()
-        && env::var_os("XDG_DATA_HOME").is_some();
+fn custom_root(in_flatpak: bool) -> Option<PathBuf> {
+    let moved = cfg!(target_os = "linux") && !in_flatpak && env::var_os("XDG_DATA_HOME").is_some();
     sage_root_override().or_else(|| moved.then(sage_root).flatten())
 }
 
@@ -136,19 +137,17 @@ fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::{fs, os::unix::fs::symlink};
+
+    use tempfile::tempdir;
+
     use super::*;
 
     fn installed(executable: &str) -> Installation {
         Installation {
             executable: executable.into(),
             ..Installation::default()
-        }
-    }
-
-    fn appimage(unpacked: &str) -> AppImage {
-        AppImage {
-            file: "/home/me/Sage.AppImage".into(),
-            unpacked: unpacked.into(),
         }
     }
 
@@ -168,7 +167,7 @@ mod tests {
     #[test]
     fn an_appimage_is_started_from_its_file() {
         let launcher = Installation {
-            appimage: Some(appimage("/tmp/.mount_Sage")),
+            appimage: Some("/home/me/Sage.AppImage".into()),
             root: Some("/data".into()),
             ..installed("/tmp/.mount_Sage/usr/bin/sage-tauri")
         }
@@ -192,15 +191,42 @@ mod tests {
 
     #[test]
     fn variables_of_another_app_are_ignored() {
-        let launcher = Installation {
-            appimage: Some(appimage("/tmp/.mount_Editor")),
-            flatpak_id: Some("com.example.editor".to_string()),
-            ..installed("/usr/bin/sage-tauri")
+        let editor = tempdir().unwrap();
+        for unpacked in [editor.path(), Path::new("")] {
+            let appimage = AppImage {
+                file: "/home/me/Editor.AppImage".into(),
+                unpacked: unpacked.into(),
+            };
+            let flatpak_id = Some("com.example.editor".to_string());
+            let sage = Installation::new("/usr/bin/sage-tauri".into(), Some(appimage), flatpak_id);
+            assert_eq!(sage.flatpak_id, None);
+            assert_eq!(sage.launcher().unwrap().command, "/usr/bin/sage-tauri");
         }
-        .launcher()
-        .unwrap();
-        assert_eq!(launcher.command, "/usr/bin/sage-tauri");
-        assert_eq!(launcher.args, ["--mcp"]);
+    }
+
+    #[test]
+    fn sage_knows_its_own_flatpak() {
+        let id = "com.rigidnetwork.sage".to_string();
+        let sage = Installation::new("/app/bin/sage-tauri".into(), None, Some(id.clone()));
+        assert_eq!(sage.flatpak_id, Some(id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_can_be_unpacked_behind_a_symlink() {
+        let dir = tempdir().unwrap();
+        let unpacked = dir.path().join("unpacked");
+        let link = dir.path().join("link");
+        fs::create_dir(&unpacked).unwrap();
+        symlink(&unpacked, &link).unwrap();
+
+        let executable = unpacked.canonicalize().unwrap().join("usr/bin/sage-tauri");
+        let appimage = AppImage {
+            file: "/home/me/Sage.AppImage".into(),
+            unpacked: link,
+        };
+        let sage = Installation::new(executable, Some(appimage), None);
+        assert_eq!(sage.launcher().unwrap().command, "/home/me/Sage.AppImage");
     }
 
     #[test]
