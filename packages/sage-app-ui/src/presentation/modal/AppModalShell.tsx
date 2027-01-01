@@ -1,7 +1,6 @@
 import {
   type ReactNode,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -40,7 +39,8 @@ export function AppModalShell({
   onScrollEndChange,
 }: AppModalShellProps) {
   const bodyRef = useRef<HTMLElement | null>(null);
-  const [scrolledToEnd, setScrolledToEnd] = useState(!requireScrollEnd);
+  // Until it's measured, so that the cue doesn't flash over content that fits.
+  const [scrolledToEnd, setScrolledToEnd] = useState(true);
   const isLinux = platform() === 'linux';
 
   const updateScrolledToEnd = useCallback(() => {
@@ -69,11 +69,8 @@ export function AppModalShell({
     }
   }, [requireScrollEnd]);
 
-  useEffect(() => {
-    setScrolledToEnd(!requireScrollEnd);
-    onScrollEndChange?.(!requireScrollEnd);
-
-    const frame = requestAnimationFrame(updateScrolledToEnd);
+  useLayoutEffect(() => {
+    updateScrolledToEnd();
 
     // Sage creates the webview tiny and resizes it, and the content can change
     // height, so what fits can change without the user scrolling.
@@ -83,11 +80,8 @@ export function AppModalShell({
       for (const element of [body, ...body.children]) observer.observe(element);
     }
 
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [requireScrollEnd, updateScrolledToEnd, onScrollEndChange]);
+    return () => observer.disconnect();
+  }, [requireScrollEnd, updateScrolledToEnd]);
 
   return (
     <SystemModalShell
@@ -149,7 +143,12 @@ export function AppModalShell({
                   : 'opacity-0',
               ].join(' ')}
             >
-              <span className='animate-bounce text-sm font-medium text-foreground'>
+              <span
+                className='animate-bounce rounded-full border border-border px-3 py-0.5 text-sm font-medium text-foreground'
+                style={{
+                  backgroundColor: resolveBackgroundTintWithAlpha(1),
+                }}
+              >
                 ↓ Scroll for more ↓
               </span>
             </div>
