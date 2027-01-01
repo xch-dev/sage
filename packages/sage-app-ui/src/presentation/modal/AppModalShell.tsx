@@ -75,7 +75,18 @@ export function AppModalShell({
 
     const frame = requestAnimationFrame(updateScrolledToEnd);
 
-    return () => cancelAnimationFrame(frame);
+    // Sage creates the webview tiny and resizes it, and the content can change
+    // height, so what fits can change without the user scrolling.
+    const observer = new ResizeObserver(updateScrolledToEnd);
+    const body = bodyRef.current;
+    if (requireScrollEnd && body) {
+      for (const element of [body, ...body.children]) observer.observe(element);
+    }
+
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [requireScrollEnd, updateScrolledToEnd, onScrollEndChange]);
 
   return (
@@ -115,6 +126,8 @@ export function AppModalShell({
         <main
           ref={bodyRef}
           onScroll={updateScrolledToEnd}
+          // Lets the keyboard scroll it.
+          tabIndex={requireScrollEnd ? 0 : undefined}
           className={[
             'min-h-0 overflow-auto',
             isLinux ? 'flex-1' : '',
