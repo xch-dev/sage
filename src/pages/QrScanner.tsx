@@ -50,20 +50,10 @@ export default function QRScanner() {
   }, [navigate, returnPath]);
 
   useEffect(() => {
-    // Remove body background image so camera feed shows through WebView
-    const body = document.body;
-    const hadBackgroundImage = body.classList.contains('has-background-image');
-    const savedBackgroundImage = body.style.backgroundImage;
-    if (hadBackgroundImage) {
-      body.classList.remove('has-background-image');
-      body.style.backgroundImage = 'none';
-    }
-    return () => {
-      if (hadBackgroundImage) {
-        body.classList.add('has-background-image');
-        body.style.backgroundImage = savedBackgroundImage;
-      }
-    };
+    // Hide the theme's background so the camera feed shows through the webview
+    const { classList } = document.documentElement;
+    classList.add('theme-background-hidden');
+    return () => classList.remove('theme-background-hidden');
   }, []);
 
   useEffect(() => {

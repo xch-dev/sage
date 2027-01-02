@@ -1,4 +1,5 @@
 import { commands } from '@/bindings';
+import { useBackgroundImage } from '@/hooks/useBackgroundImage';
 import { useErrors } from '@/hooks/useErrors';
 import { hasTag } from '@/lib/themes';
 import { t } from '@lingui/core/macro';
@@ -66,12 +67,17 @@ export function ThemeCard({
     }
   };
 
+  const stillBackground = useBackgroundImage(theme.backgroundImage)?.still;
+
   useEffect(() => {
     if (cardRef.current) {
       // Apply the theme with complete isolation from ambient theme
-      applyThemeIsolated(theme, cardRef.current);
+      applyThemeIsolated(
+        { ...theme, backgroundImage: stillBackground },
+        cardRef.current,
+      );
     }
-  }, [theme]);
+  }, [theme, stillBackground]);
 
   // Only apply selection outline as inline style
   const selectionStyle = isSelected

@@ -65,6 +65,7 @@ import { AppsProvider } from '@/contexts/AppsContext.tsx';
 import { AgentApprovals } from '@/components/AgentApprovals';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
+import { ThemeBackground } from '@/components/ThemeBackground';
 import { Apps } from '@/pages/Apps.tsx';
 import { platform } from '@tauri-apps/plugin-os';
 
@@ -180,6 +181,7 @@ export default function App() {
         defaultTheme={defaultTheme}
         onThemeChange={storeTheme}
       >
+        <ThemeBackground />
         <SafeAreaProvider>
           <ErrorProvider>
             <BiometricProvider>

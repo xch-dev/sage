@@ -87,7 +87,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useTheme } from 'theme-o-rama';
 import { formatNumber } from '../i18n';
 
 export interface WalletConnectContextType {
@@ -1776,7 +1775,6 @@ function RequestDialog({
     unknown
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
-  const { currentTheme } = useTheme();
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
@@ -1839,23 +1837,6 @@ function RequestDialog({
     return null;
   }
 
-  const style: React.CSSProperties = {
-    backgroundImage: currentTheme?.backgroundImage
-      ? `url(${currentTheme.backgroundImage})`
-      : undefined,
-    backgroundSize: currentTheme?.backgroundImage ? 'cover' : undefined,
-    backgroundPosition: currentTheme?.backgroundImage ? 'center' : undefined,
-    backgroundRepeat: currentTheme?.backgroundImage ? 'no-repeat' : undefined,
-  };
-
-  if (currentTheme?.backgroundImage) {
-    style.backgroundColor =
-      currentTheme?.inherits === 'dark'
-        ? 'rgba(0, 0, 0, 0.5)'
-        : 'rgba(255, 255, 255, 0.5)';
-    style.backgroundBlendMode = 'overlay';
-  }
-
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
       <DialogContent
@@ -1864,7 +1845,6 @@ function RequestDialog({
             ? 'md:max-w-2xl flex flex-col overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0'
             : 'md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
         }
-        style={style}
       >
         <DialogHeader>
           {peerMetadata && (

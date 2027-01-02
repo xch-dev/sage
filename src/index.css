@@ -373,12 +373,20 @@ body {
   body {
     @apply bg-background text-foreground;
   }
-  body.has-background-image {
-    background-image: var(--background-image);
-    background-size: var(--background-size, cover);
-    background-position: var(--background-position, center);
-    background-repeat: var(--background-repeat, no-repeat);
-    background-attachment: fixed;
+
+  /* theme-o-rama puts the theme's image on <html>. ThemeBackground draws it instead, so that an
+     animated one can be paused. */
+  html.has-background-image {
+    background-image: none !important;
+  }
+  .theme-background {
+    position: fixed;
+    inset: 0;
+    z-index: -10;
+    pointer-events: none;
+  }
+  html.theme-background-hidden .theme-background {
+    display: none;
   }
 
   /* Theme cards with background images */
